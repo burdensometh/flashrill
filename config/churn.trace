@@ -1,0 +1,14 @@
+# Preserve at least one block for moves and drive host admission into a GC step.
+write 0 24 1024
+write 0 4 77
+write 4 4 80
+write 0 4 83
+trim 16 3
+gc
+write 16 3 135
+read 0 24
+gc
+wear
+checkpoint
+reopen
+read 0 28

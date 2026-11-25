@@ -1,0 +1,10 @@
+# Scattered writes, interior holes, restart and verification of unallocated ranges.
+write 0 2 117
+write 22 2 953
+read 0 26
+trim 1 1
+write 21 1 66
+read 20 5
+checkpoint
+reopen
+read 0 26
