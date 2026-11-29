@@ -59,6 +59,17 @@ the command.
   journal prefix. It acquires no reservation.
   Run `gc` to request more maintenance. A successful step reports how
   many pages it actually moved, which block it erased and the net space.
+  A multi-step `gc` run opens one maintenance session backed by an
+  incremental victim index. The first selection builds the index by
+  evaluating every block (a separately measured one-time cost); later
+  selections re-evaluate only blocks whose local state changed and reapply
+  the destination-capacity and net-release gates against the current
+  placement. The victim, net release and tie order are identical to a full
+  scan. The summary line reports the build flag, the last refresh's
+  reassessed block count and the cumulative candidate evaluations. Library
+  callers use `Controller::maintenance`, `MaintenanceSession::plan_gc`,
+  `collect_step` and `collect_batch`; `plan_gc_full_scan` is the exhaustive
+  oracle.
 - Static leveling selects a sealed live block with sufficiently low wear,
   preferring older live data, and moves it into healthy higher-wear
   space. The vacated block becomes available for active writes. Use
@@ -101,8 +112,9 @@ The demo verifies independent expected bytes, TRIM, GC, static leveling
 and exact amplification. The fault script exercises a real process crash
 after a page header, an aborted mapping publication, a pending physical
 erase and a checkpoint with the old log still present. The benchmark prints
-p50 and p95 durations with workload sizes for sparse reads, GC selection,
-checkpoint-plus-tail reopen and wear accounting.
+p50 and p95 durations with workload sizes for sparse reads, full-scan and
+incremental GC victim selection (index build and steady-state search are
+measured separately), checkpoint-plus-tail reopen and wear accounting.
 
 `workload TRACE` runs a deterministic sequence against a freshly formatted
 device reserved for the run. It checks every read and the final touched

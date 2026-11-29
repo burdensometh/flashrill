@@ -79,6 +79,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             plan
         },
     );
+
+    // Incremental index: the first selection builds the index over every
+    // block (measured separately); later selections on an unchanged device
+    // re-evaluate zero candidates and must return the identical victim.
+    measure(
+        "incremental-victim-index-build",
+        30,
+        geometry.blocks as usize,
+        "blocks",
+        || {
+            // A fresh session pays the one-time full build cost.
+            let mut cold = controller.maintenance().unwrap();
+            let selection = black_box(cold.plan_gc()).unwrap();
+            assert_eq!(selection.plan.as_ref(), Some(&oracle));
+            assert!(selection.index.built_from_scratch);
+            assert_eq!(selection.index.reassessed, geometry.blocks as usize);
+            selection
+        },
+    );
+    let mut maintenance = controller.maintenance()?;
+    let built = maintenance.plan_gc()?;
+    assert_eq!(built.plan.as_ref(), Some(&oracle));
+    assert!(built.index.built_from_scratch);
+    measure(
+        "incremental-victim-search-steady",
+        60,
+        built.index.reassessed,
+        "reassessed-blocks",
+        || {
+            let selection = black_box(maintenance.plan_gc()).unwrap();
+            assert_eq!(selection.plan.as_ref(), Some(&oracle));
+            assert_eq!(selection.index.reassessed, 0);
+            selection
+        },
+    );
+    // The cached incremental victim always equals the full-scan oracle.
+    assert_eq!(
+        maintenance.plan_gc_full_scan()?,
+        maintenance.plan_gc()?.plan
+    );
+    drop(maintenance);
+
     controller.checkpoint()?;
     controller.write(80, &[0x41; 512])?;
     controller.trim(100, 1)?;

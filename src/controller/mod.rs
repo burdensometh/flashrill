@@ -169,6 +169,7 @@ impl Controller {
             journal,
             fault: self.fault.as_ref(),
             _lock: lock,
+            gc_index: crate::reclaim::GcIndex::new(),
         })
     }
 

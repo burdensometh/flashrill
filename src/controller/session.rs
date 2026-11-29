@@ -4,6 +4,7 @@ use crate::allocator::Placement;
 use crate::journal::{Journal, Origin, Program, Record, State};
 use crate::mapping::MapEntry;
 use crate::media::{Image, PageTag};
+use crate::reclaim::GcIndex;
 use crate::{Boundary, Checkpoint, Error, PageAddress, Result};
 
 pub(crate) struct Session<'a> {
@@ -12,6 +13,10 @@ pub(crate) struct Session<'a> {
     pub journal: Journal,
     pub fault: &'a dyn Checkpoint,
     pub _lock: File,
+    /// Incremental GC victim index, reused across steps of a single
+    /// maintenance session. Fresh sessions start with an empty index whose
+    /// first refresh pays the one-time full build cost.
+    pub gc_index: GcIndex,
 }
 
 impl Session<'_> {

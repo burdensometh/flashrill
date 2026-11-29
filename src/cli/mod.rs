@@ -259,15 +259,28 @@ fn dispatch(
             if count > 10_000 {
                 return Err(Error::Invalid("gc step count must not exceed 10000".into()));
             }
+            // One maintenance session keeps the incremental victim index warm
+            // across the whole run, so only blocks that change are reassessed.
+            let mut maintenance = controller.maintenance()?;
             let mut completed = 0;
             while completed < count {
-                let Some(item) = controller.collect_step()? else {
+                let Some(item) = maintenance.collect_step()? else {
                     break;
                 };
                 report::maintenance(out, &item)?;
                 completed += 1;
             }
-            report::line(out, format_args!("gc_steps={completed}"))?;
+            let stats = maintenance.last_index_stats();
+            report::line(
+                out,
+                format_args!(
+                    "gc_steps={} index_built_from_scratch={} index_reassessed_last={} candidate_evaluations={}",
+                    completed,
+                    stats.built_from_scratch,
+                    stats.reassessed,
+                    maintenance.candidate_evaluations()
+                ),
+            )?;
         }
         "wear" | "retire" => {
             let block = if command == "retire" {
