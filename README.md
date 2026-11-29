@@ -41,8 +41,11 @@ the command.
   range. The receipt contains its LSN and each new address and version.
 - A read pins the current committed mapping under the device's shared
   lock. Requests specify a start and count, so the end is exclusive.
-  Unmapped sectors read as zeros. A stored all-zero or all-FF sector is
-  an ordinary mapped sector. A named output is atomically installed on
+  Unmapped sectors read as zeros. An all-zero sector keeps its mapping,
+  slot and logical version but its physical payload write is elided; TRIM
+  is what removes the mapping, and a relocation re-elides the zeros at the
+  new slot. A stored all-FF sector stays an ordinary fully programmed page.
+  A named output is atomically installed on
   success and must live outside the device directory. A streaming output
   can have a prefix if a later mapped page is damaged.
   Library callers can use `pin_read` to reuse the same shared view across
@@ -88,6 +91,18 @@ host, GC, static leveling and operator retirement. Torn attempts and erase
 retry requests are tracked separately. Reports include the numerator and
 denominator and return `none` for the ratio before any host write. Wear
 buckets describe all blocks, with a separate view of still writable blocks.
+
+A mapped sector whose payload is entirely zero keeps its page slot, mapping
+and logical version, but its payload transfer is skipped: the slot carries
+an `FRPAGE0` header over erased payload bytes and reads materialize zeros.
+Reports therefore distinguish three quantities. `host_bytes` is the logical
+cost the host acknowledged. `programmed_bytes` counts every completed
+program as a full page, so a zero page still costs a slot. `payload_bytes`
+counts only bytes actually programmed and is the amplification numerator;
+`elided_pages` reports how many zero payloads were skipped. All four are
+persisted, so both costs can be reconciled after a reopen or checkpoint,
+including across a relocation that re-elides zero pages at their new
+address.
 
 ```bash
 cargo test --locked --offline

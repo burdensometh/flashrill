@@ -103,6 +103,8 @@ pub struct WorkloadReport {
     pub final_crc32c: u32,
     pub host_bytes: u64,
     pub programmed_bytes: u64,
+    pub payload_bytes: u64,
+    pub elided_pages: u64,
     pub trim_pages: u64,
     pub erased_blocks: u64,
     pub moved_pages: u64,
@@ -172,6 +174,8 @@ impl Workload {
         let final_crc32c = final_check.digest.finish();
         let state = device.statistics()?;
         reference.check_accounting(&state)?;
+        let payload_bytes = state.payload_bytes;
+        let elided_pages = state.elided_pages;
         Ok(WorkloadReport {
             timings: summarize(&steps),
             steps,
@@ -180,6 +184,8 @@ impl Workload {
             host_bytes: reference.host_pages * u64::from(reference.geometry.sector_bytes),
             programmed_bytes: (reference.host_pages + reference.moved)
                 * u64::from(reference.geometry.sector_bytes),
+            payload_bytes,
+            elided_pages,
             trim_pages: reference.trimmed,
             erased_blocks: reference.erases,
             moved_pages: reference.moved,
@@ -253,6 +259,8 @@ struct Reference {
     geometry: Geometry,
     seeds: BTreeMap<u64, u64>,
     host_pages: u64,
+    host_zero_pages: u64,
+    moved_zero_pages: u64,
     trimmed: u64,
     moved: u64,
     erases: u64,
@@ -266,12 +274,19 @@ impl Reference {
             geometry,
             seeds: BTreeMap::new(),
             host_pages: 0,
+            host_zero_pages: 0,
+            moved_zero_pages: 0,
             trimmed: 0,
             moved: 0,
             erases: 0,
             high_water: 0,
             last_lsn: 0,
         }
+    }
+
+    fn sector_is_zero(&self, seed: u64, lba: u64) -> bool {
+        let width = u64::from(self.geometry.sector_bytes);
+        (0..width).all(|offset| pattern(seed, lba, offset) == 0)
     }
 
     fn execute(&mut self, device: &mut Controller, step: &Step) -> Result<WorkloadStep> {
@@ -315,6 +330,9 @@ impl Reference {
                     let lba = start + index as u64;
                     if entry.lba != lba {
                         return Err(Error::Corrupt("workload misplaced host sector".into()));
+                    }
+                    if self.sector_is_zero(seed, lba) {
+                        self.host_zero_pages += 1;
                     }
                     self.seeds.insert(lba, seed);
                 }
@@ -368,6 +386,15 @@ impl Reference {
         }
         if let Some(work) = &result.maintenance {
             self.moved += work.moves.len() as u64;
+            for moved in &work.moves {
+                if self
+                    .seeds
+                    .get(&moved.lba)
+                    .is_some_and(|&seed| self.sector_is_zero(seed, moved.lba))
+                {
+                    self.moved_zero_pages += 1;
+                }
+            }
             if work.kind != crate::reclaim::PlanKind::Retire {
                 self.erases += 1;
             }
@@ -385,8 +412,11 @@ impl Reference {
 
     fn check_accounting(&self, state: &DeviceReport) -> Result<()> {
         let width = u64::from(self.geometry.sector_bytes);
+        let elided = self.host_zero_pages + self.moved_zero_pages;
         if state.host_bytes != self.host_pages * width
             || state.programmed_bytes != (self.host_pages + self.moved) * width
+            || state.payload_bytes != (self.host_pages + self.moved - elided) * width
+            || state.elided_pages != elided
             || state.trim_pages != self.trimmed
             || state.moved_pages != self.moved
             || state.erased_blocks != self.erases

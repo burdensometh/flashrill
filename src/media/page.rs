@@ -1,9 +1,12 @@
-use crate::binary::{crc32c, Decode, Encode};
+use crate::binary::{crc32c, crc32c_zeros, Decode, Encode};
 use crate::{Error, Result};
 
 pub(super) const OOB_BYTES: usize = 48;
 pub(super) const FOOT_BYTES: usize = 8;
 const MAGIC: &[u8; 8] = b"FRPAGE1\0";
+/// Marks a mapped page whose logical payload is all zeros and was therefore
+/// never physically programmed. The payload bytes stay erased.
+const MAGIC_ZERO: &[u8; 8] = b"FRPAGE0\0";
 pub(super) const FOOT: &[u8; 8] = b"FRDONE1\0";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -13,6 +16,8 @@ pub struct PageTag {
     pub erase_epoch: u64,
     pub program_id: u64,
     pub payload_crc: u32,
+    /// The logical payload is all zeros; the physical payload write was elided.
+    pub zero: bool,
 }
 
 impl PageTag {
@@ -29,12 +34,13 @@ impl PageTag {
             erase_epoch,
             program_id,
             payload_crc: crc32c(data),
+            zero: data.iter().all(|byte| *byte == 0),
         }
     }
 
     pub(super) fn header(self) -> Vec<u8> {
         let mut out = Encode::default();
-        out.bytes(MAGIC);
+        out.bytes(if self.zero { MAGIC_ZERO } else { MAGIC });
         out.u64(self.lba);
         out.u64(self.logical_version);
         out.u64(self.erase_epoch);
@@ -53,21 +59,36 @@ impl PageTag {
             return Err(Error::Corrupt("missing page completion footer".into()));
         }
         let mut input = Decode::new(header, "page header");
-        if input.bytes(8)? != MAGIC {
+        let magic = input.bytes(8)?;
+        let zero = if magic == MAGIC_ZERO {
+            true
+        } else if magic == MAGIC {
+            false
+        } else {
             return Err(input.invalid("invalid magic"));
-        }
+        };
         let page = Self {
             lba: input.u64()?,
             logical_version: input.u64()?,
             erase_epoch: input.u64()?,
             program_id: input.u64()?,
             payload_crc: input.u32()?,
+            zero,
         };
         if input.u32()? != crc32c(&header[..OOB_BYTES - 4]) {
             return Err(input.invalid("invalid header CRC32C"));
         }
-        if page.program_id == 0 || page.logical_version == 0 || page.payload_crc != crc32c(payload)
-        {
+        let expected_crc = if zero {
+            if !payload.iter().all(|byte| *byte == 0xff) {
+                return Err(Error::Corrupt(
+                    "elided zero page retains programmed payload bytes".into(),
+                ));
+            }
+            crc32c_zeros(payload.len())
+        } else {
+            crc32c(payload)
+        };
+        if page.program_id == 0 || page.logical_version == 0 || page.payload_crc != expected_crc {
             return Err(Error::Corrupt(
                 "invalid page identity or payload CRC32C".into(),
             ));

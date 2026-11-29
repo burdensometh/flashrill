@@ -23,6 +23,19 @@ contains `FRPAGE1\0`, `lba:u64`, `logical_version:u64`, `erase_epoch:u64`,
 Using a slot again requires a full block erase at the next epoch. Torn
 nonempty slots remain consumed until erase.
 
+A mapped sector whose payload is entirely zero uses the same slot layout
+but the magic `FRPAGE0\0` and keeps its payload bytes erased. The payload
+CRC32C in the header is still the checksum of `sector_bytes` zero bytes, so
+the tag remains self-describing. Writers skip only the physical payload
+transfer; the header, footer and synchronization are unchanged, and the
+mapping, logical version, program ID and slot consumption are identical to
+an ordinary page. Reads materialize the zeros without touching the payload.
+The form is discriminated by the magic, so a v1 reader that predates it
+still classifies the slot as consumed and non-erased. Existing v1 images
+remain readable by this writer because old page headers use `FRPAGE1` and
+old checkpoints omit the trailing elided counter, which then decodes as
+zero.
+
 ## Journal
 
 The 36-byte file header has `FRLOG1\0\0`, the device identity,
@@ -50,7 +63,9 @@ The 36-byte file header has `FRLOG1\0\0`, the device identity,
 | 9 EraseRetry | `erase_id:u64` |
 
 Origins 0–3 are host, GC, wear and operator retirement. The initial
-program and erase IDs are the LSN of the corresponding intent. A host
+program and erase IDs are the LSN of the corresponding intent. Bit 7 of the
+origin byte is set when the incoming payload is all zeros and its physical
+write was elided; the low bits still carry the origin. A host
 program establishes a new logical version equal to its program ID. A
 relocation preserves its prior logical version. MapCommit consumes complete
 programs with matching predecessors and publishes their incoming receipts.
@@ -74,6 +89,9 @@ Next come `map_count:u32`, that many mapping receipts in LBA order and
 eleven 64-bit counters: committed host bytes, four program-origin page
 counts, published move pages, completed orphan pages, torn abandoned
 programs, trimmed pages, completed erases, and erase retry requests.
+An optional twelfth 64-bit counter follows: completed programs whose
+all-zero payload was elided. Checkpoints without it decode as zero, so
+existing v1 devices load unchanged.
 Pending operations are resolved before taking a checkpoint.
 
 The writer syncs the checkpoint draft, renames it over the previous

@@ -37,6 +37,15 @@ impl Checksum {
         self.0 = value;
     }
 
+    pub fn update_zeros(&mut self, mut count: usize) {
+        let mut value = self.0;
+        while count > 0 {
+            value = CRC_TABLE[value as u8 as usize] ^ (value >> 8);
+            count -= 1;
+        }
+        self.0 = value;
+    }
+
     pub fn finish(self) -> u32 {
         !self.0
     }
@@ -45,6 +54,13 @@ impl Checksum {
 pub fn crc32c(data: &[u8]) -> u32 {
     let mut value = Checksum::default();
     value.update(data);
+    value.finish()
+}
+
+/// Checksum of `count` zero bytes without materializing them.
+pub fn crc32c_zeros(count: usize) -> u32 {
+    let mut value = Checksum::default();
+    value.update_zeros(count);
     value.finish()
 }
 
@@ -133,5 +149,10 @@ impl<'a> Decode<'a> {
             return Err(self.invalid("excess bytes"));
         }
         Ok(())
+    }
+
+    /// Bytes left after the fields consumed so far, for optional trailing fields.
+    pub fn remaining(&self) -> usize {
+        self.data.len() - self.offset
     }
 }

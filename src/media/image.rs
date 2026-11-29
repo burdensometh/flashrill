@@ -243,7 +243,12 @@ impl Image {
                 detail: "page tag disagrees with current mapping".into(),
             });
         }
-        Ok((tag, slot[OOB_BYTES..slot.len() - FOOT_BYTES].to_vec()))
+        let data = if tag.zero {
+            vec![0; self.geometry.sector_bytes as usize]
+        } else {
+            slot[OOB_BYTES..slot.len() - FOOT_BYTES].to_vec()
+        };
+        Ok((tag, data))
     }
 
     pub(crate) fn program(
@@ -256,6 +261,7 @@ impl Image {
         if data.len() != self.geometry.sector_bytes as usize
             || tag.erase_epoch != ppa.epoch
             || tag.payload_crc != crc32c(data)
+            || tag.zero != data.iter().all(|byte| *byte == 0)
         {
             return Err(Error::Invalid("page payload and tag disagree".into()));
         }
@@ -274,13 +280,15 @@ impl Image {
             fault,
         )?;
         fault.hit(Boundary::ProgramHeader, &detail)?;
-        self.transfer(
-            TransferKind::PagePayload,
-            tag.program_id,
-            data,
-            offset + OOB_BYTES as u64,
-            fault,
-        )?;
+        if !tag.zero {
+            self.transfer(
+                TransferKind::PagePayload,
+                tag.program_id,
+                data,
+                offset + OOB_BYTES as u64,
+                fault,
+            )?;
+        }
         self.transfer(
             TransferKind::PageFooter,
             tag.program_id,

@@ -97,8 +97,8 @@ pub(super) fn stats(out: &mut dyn Write, item: &DeviceReport, blocks: bool) -> R
         .write_amplification()
         .map_or_else(|| "none".into(), |value| format!("{value:.6}"));
     line(out, format_args!(
-        "host_bytes={} programmed_bytes={} amplification={} programs_host={} programs_gc={} programs_wear={} programs_retire={}",
-        item.host_bytes, item.programmed_bytes, amplification, item.program_origins[0], item.program_origins[1],
+        "host_bytes={} programmed_bytes={} amplification={} payload_bytes={} elided_pages={} programs_host={} programs_gc={} programs_wear={} programs_retire={}",
+        item.host_bytes, item.programmed_bytes, amplification, item.payload_bytes, item.elided_pages, item.program_origins[0], item.program_origins[1],
         item.program_origins[2], item.program_origins[3],
     ))?;
     line(
@@ -220,8 +220,8 @@ pub(super) fn workload(out: &mut dyn Write, item: &WorkloadReport) -> Result<()>
         )?;
     }
     line(out, format_args!(
-        "workload_verified_sectors={} crc32c={:08x} host_bytes={} programmed_bytes={} trim_pages={} erases={} moved={}",
+        "workload_verified_sectors={} crc32c={:08x} host_bytes={} programmed_bytes={} payload_bytes={} elided_pages={} trim_pages={} erases={} moved={}",
         item.checked_sectors, item.final_crc32c, item.host_bytes, item.programmed_bytes,
-        item.trim_pages, item.erased_blocks, item.moved_pages,
+        item.payload_bytes, item.elided_pages, item.trim_pages, item.erased_blocks, item.moved_pages,
     ))
 }

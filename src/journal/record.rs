@@ -22,16 +22,19 @@ impl Origin {
         }
     }
 
-    fn decode(input: &mut Decode<'_>) -> Result<Self> {
-        match input.u8()? {
-            0 => Ok(Self::Host),
-            1 => Ok(Self::Gc),
-            2 => Ok(Self::Wear),
-            3 => Ok(Self::Retire),
-            _ => Err(input.invalid("unknown program origin")),
+    fn decode_index(index: u8) -> Option<Self> {
+        match index {
+            0 => Some(Self::Host),
+            1 => Some(Self::Gc),
+            2 => Some(Self::Wear),
+            3 => Some(Self::Retire),
+            _ => None,
         }
     }
 }
+
+/// High bit of the origin byte advertises an elided all-zero payload.
+const ZERO_FLAG: u8 = 0x80;
 
 impl fmt::Display for Origin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -67,6 +70,8 @@ pub(crate) struct Program {
     pub previous: Option<PageAddress>,
     pub crc: u32,
     pub origin: Origin,
+    /// The incoming payload is all zeros and its physical write is elided.
+    pub zero: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -120,13 +125,14 @@ impl Record {
     pub(crate) fn describe(&self) -> String {
         match self {
             Self::Program(p) => format!(
-                "id={} origin={} lba={} ppa={} version={} crc32c={:08x}",
+                "id={} origin={} lba={} ppa={} version={} crc32c={:08x}{}",
                 p.incoming.program_id,
                 p.origin,
                 p.incoming.lba,
                 p.incoming.address,
                 p.incoming.logical_version,
-                p.crc
+                p.crc,
+                if p.zero { " zero=1" } else { "" }
             ),
             Self::ProgramDone { id } | Self::EraseDone { id } | Self::EraseRetry { id } => {
                 format!("id={id}")
@@ -170,7 +176,7 @@ impl Record {
                     ppa.encode(&mut out);
                 }
                 out.u32(p.crc);
-                out.u8(p.origin.index() as u8);
+                out.u8(p.origin.index() as u8 | if p.zero { ZERO_FLAG } else { 0 });
             }
             Self::ProgramDone { id } | Self::EraseDone { id } | Self::EraseRetry { id } => {
                 out.u64(*id)
@@ -214,12 +220,16 @@ impl Record {
                     _ => return Err(input.invalid("unknown prior address tag")),
                 };
                 let crc = input.u32()?;
-                let origin = Origin::decode(&mut input)?;
+                let origin = input.u8()?;
+                let zero = origin & ZERO_FLAG != 0;
+                let origin = Origin::decode_index(origin & !ZERO_FLAG)
+                    .ok_or_else(|| input.invalid("unknown program origin"))?;
                 Self::Program(Program {
                     incoming,
                     previous,
                     crc,
                     origin,
+                    zero,
                 })
             }
             2 => Self::ProgramDone { id: input.u64()? },

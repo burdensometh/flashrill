@@ -67,6 +67,7 @@ impl Session<'_> {
             previous: old.map(|entry| entry.address),
             crc: tag.payload_crc,
             origin,
+            zero: tag.zero,
         };
         self.append(Record::Program(pending))?;
         self.image.program(ppa, tag, data, self.fault)?;

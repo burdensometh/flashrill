@@ -9,6 +9,8 @@ use crate::{Error, Geometry, Result};
 pub(crate) struct Counters {
     host_bytes: u64,
     programmed: [u64; 4],
+    /// Completed programs whose all-zero payload was never physically written.
+    elided: u64,
     moved: u64,
     orphans: u64,
     torn: u64,
@@ -27,6 +29,10 @@ fn plus(target: &mut u64, count: u64) -> Result<()> {
 impl Counters {
     pub fn program(&mut self, cause: Origin) -> Result<()> {
         plus(&mut self.programmed[cause.index()], 1)
+    }
+
+    pub fn elide(&mut self) -> Result<()> {
+        plus(&mut self.elided, 1)
     }
 
     pub fn host(&mut self, bytes: u64) -> Result<()> {
@@ -67,6 +73,16 @@ impl Counters {
             .ok_or_else(|| Error::Corrupt("programmed byte count overflow".into()))
     }
 
+    /// Actual media payload bytes: completed programs minus elided zero payloads.
+    pub fn payload_bytes(&self, geometry: Geometry) -> Result<u64> {
+        if self.elided > self.programmed.iter().sum::<u64>() {
+            return Err(Error::Corrupt("elided count exceeds programs".into()));
+        }
+        (self.programmed.iter().sum::<u64>() - self.elided)
+            .checked_mul(u64::from(geometry.sector_bytes))
+            .ok_or_else(|| Error::Corrupt("payload byte count overflow".into()))
+    }
+
     pub fn encode(&self, out: &mut Encode) {
         for value in [
             self.host_bytes,
@@ -80,6 +96,7 @@ impl Counters {
             self.trimmed,
             self.erase_count,
             self.erase_retries,
+            self.elided,
         ] {
             out.u64(value);
         }
@@ -99,6 +116,13 @@ impl Counters {
             trimmed: input.u64()?,
             erase_count: input.u64()?,
             erase_retries: input.u64()?,
+            // The elided counter is appended after the eleven v1 counters.
+            // Checkpoints written before it decode as zero.
+            elided: if input.remaining() >= 8 {
+                input.u64()?
+            } else {
+                0
+            },
         };
         let wear = blocks
             .iter()
@@ -108,6 +132,7 @@ impl Counters {
         if wear != Some(result.erase_count)
             || result.host_bytes % sector != 0
             || result.host_bytes / sector > result.programmed[0]
+            || result.elided > result.programmed.iter().sum::<u64>()
             || result.moved > physical_pages - result.programmed[0]
             || result.host_bytes / sector + result.moved > physical_pages
             || result.orphans != physical_pages - result.host_bytes / sector - result.moved
@@ -160,6 +185,8 @@ pub struct DeviceReport {
     pub wear: WearSummary,
     pub host_bytes: u64,
     pub programmed_bytes: u64,
+    pub payload_bytes: u64,
+    pub elided_pages: u64,
     pub program_origins: [u64; 4],
     pub moved_pages: u64,
     pub completed_orphans: u64,
@@ -186,6 +213,8 @@ impl DeviceReport {
             wear: WearSummary::from_blocks(&state.blocks),
             host_bytes: counters.host_bytes,
             programmed_bytes: counters.physical_bytes(state.geometry)?,
+            payload_bytes: counters.payload_bytes(state.geometry)?,
+            elided_pages: counters.elided,
             program_origins: counters.programmed,
             moved_pages: counters.moved,
             completed_orphans: counters.orphans,
@@ -201,7 +230,7 @@ impl DeviceReport {
         if self.host_bytes == 0 {
             None
         } else {
-            Some(self.programmed_bytes as f64 / self.host_bytes as f64)
+            Some(self.payload_bytes as f64 / self.host_bytes as f64)
         }
     }
 }

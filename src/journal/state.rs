@@ -202,7 +202,11 @@ impl State {
             return Err(Error::Corrupt(format!("duplicate completed program {id}")));
         }
         entry.done = true;
-        self.counters.program(entry.program.origin)
+        self.counters.program(entry.program.origin)?;
+        if entry.program.zero {
+            self.counters.elide()?;
+        }
+        Ok(())
     }
 
     fn remove_program(&mut self, id: u64) -> Option<PendingProgram> {

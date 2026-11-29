@@ -54,7 +54,8 @@ impl Session<'_> {
             let complete = matches!(physical, Slot::Programmed(tag)
                 if tag.lba == incoming.lba && tag.program_id == id
                     && tag.erase_epoch == incoming.address.epoch
-                    && tag.logical_version == incoming.logical_version && tag.payload_crc == program.crc);
+                    && tag.logical_version == incoming.logical_version
+                    && tag.payload_crc == program.crc && tag.zero == program.zero);
             let action = if entry.done {
                 RecoveryAction::AbandonConfirmedProgram
             } else if complete {
