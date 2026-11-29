@@ -7,7 +7,7 @@ use crate::fsutil::{self, Draft};
 use crate::journal::{Origin, Record};
 use crate::mapping::{checked_span, MapEntry, MAX_BATCH_SECTORS};
 use crate::media::IoActivity;
-use crate::reclaim::MaintenanceReport;
+use crate::reclaim::{ForegroundMaintenance, MaintenanceBudget, MaintenanceReport};
 use crate::{Controller, Error, Geometry, Result};
 
 use super::Session;
@@ -52,7 +52,10 @@ impl ReadView<'_> {
 pub struct WriteReceipt {
     pub lsn: u64,
     pub entries: Vec<MapEntry>,
+    /// The single foreground GC step, retained for the original one-step API.
     pub foreground_gc: Option<MaintenanceReport>,
+    /// Every budgeted maintenance step this write actually performed.
+    pub foreground_maintenance: ForegroundMaintenance,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,6 +76,19 @@ pub struct VerifyReport {
 
 impl Controller {
     pub fn write(&self, start: u64, data: &[u8]) -> Result<WriteReceipt> {
+        self.write_within(start, data, MaintenanceBudget::legacy_single_step())
+    }
+
+    /// Programs a host span while capping foreground maintenance at `budget`.
+    /// A zero budget still permits consuming already-erased host pages but
+    /// forbids relocation and erases. If the budget cannot free enough pages,
+    /// the whole write is rejected before any host page is programmed.
+    pub fn write_within(
+        &self,
+        start: u64,
+        data: &[u8],
+        budget: MaintenanceBudget,
+    ) -> Result<WriteReceipt> {
         let session = self.load(true, 0)?;
         let geometry = session.state.geometry;
         let width = geometry.sector_bytes as usize;
@@ -82,7 +98,7 @@ impl Controller {
             )));
         }
         let span = write_span(geometry, start, (data.len() / width) as u64)?;
-        write_sectors(session, span, &mut Cursor::new(data))
+        write_sectors(session, span, &mut Cursor::new(data), budget)
     }
 
     /// Spools an exact-length input before issuing any physical actions.
@@ -92,6 +108,22 @@ impl Controller {
         start: u64,
         sectors: u64,
         input: &mut impl Read,
+    ) -> Result<WriteReceipt> {
+        self.write_from_within(
+            start,
+            sectors,
+            input,
+            MaintenanceBudget::legacy_single_step(),
+        )
+    }
+
+    /// Streaming counterpart of [`write_within`](Self::write_within).
+    pub fn write_from_within(
+        &self,
+        start: u64,
+        sectors: u64,
+        input: &mut impl Read,
+        budget: MaintenanceBudget,
     ) -> Result<WriteReceipt> {
         let geometry = self.geometry()?;
         let span = write_span(geometry, start, sectors)?;
@@ -114,7 +146,7 @@ impl Controller {
                 "device geometry changed while staging input".into(),
             ));
         }
-        write_sectors(session, span, &mut spool)
+        write_sectors(session, span, &mut spool, budget)
     }
 
     pub fn trim(&self, start: u64, sectors: u64) -> Result<TrimReceipt> {
@@ -214,22 +246,35 @@ fn write_sectors(
     mut session: Session<'_>,
     span: Range<u64>,
     input: &mut impl Read,
+    budget: MaintenanceBudget,
 ) -> Result<WriteReceipt> {
     if span.is_empty() {
         return Ok(WriteReceipt {
             lsn: session.state.last_lsn,
             entries: Vec::new(),
             foreground_gc: None,
+            foreground_maintenance: ForegroundMaintenance::default(),
         });
     }
     session.reconcile()?;
     let count = (span.end - span.start) as usize;
-    let mut placement = session.placement()?;
-    let mut foreground_gc = None;
-    if let Some(plan) = session.host_gc_plan(&placement, count) {
-        foreground_gc = Some(session.execute_gc(&placement, plan)?);
-        placement = session.placement()?;
+
+    // Foreground maintenance runs only while host pages are short, and every
+    // physical move/erase is charged against the caller's hard budget.
+    let foreground_maintenance = session.foreground_maintenance(count, budget)?;
+
+    // Final gate: after spending only confirmed erase capacity, the full range
+    // must fit from already-erased host pages. If it does not, publish nothing.
+    let placement = session.placement()?;
+    if placement.available(Pool::Host) < count {
+        let available = placement.available(Pool::Host);
+        return Err(Error::NoSpace {
+            requested: count,
+            available,
+            reserve: placement.inventory.reserve_pages,
+        });
     }
+
     let targets = placement.reserve(count, Pool::Host)?;
     let mut entries = Vec::with_capacity(count);
     let mut sector = vec![0; session.state.geometry.sector_bytes as usize];
@@ -243,7 +288,8 @@ fn write_sectors(
     Ok(WriteReceipt {
         lsn,
         entries,
-        foreground_gc,
+        foreground_gc: foreground_maintenance.first().cloned(),
+        foreground_maintenance,
     })
 }
 

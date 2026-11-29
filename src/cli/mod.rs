@@ -7,6 +7,7 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use flashrill::reclaim::MaintenanceBudget;
 use flashrill::{Controller, Error, FileGates, FormatOptions, Result};
 
 use self::args::Arguments;
@@ -16,8 +17,10 @@ Usage: flashrill [--root DIR] [--gates DIR] [--gate-timeout-ms N] COMMAND
 
   format CONFIG                Format a new device directory
   read START COUNT OUTPUT      Read sectors to a file or - for stdout
-  write START INPUT [COUNT]    Program sectors from a file or - for stdin
-  write-plan START COUNT       Estimate host capacity without reserving pages
+  write START INPUT [COUNT] [--max-moves N] [--max-erases N]
+                               Program sectors, bounding foreground GC work
+  write-plan START COUNT [--max-moves N] [--max-erases N]
+                               Estimate host capacity without reserving pages
   trim START COUNT             Discard a logical span
   map [START COUNT]            Show addresses and versions of mapped sectors
   verify                       Verify all live mapped page identities and bytes
@@ -103,6 +106,7 @@ fn dispatch(
             let start = args.number("start LBA")?;
             let path = args.path("input")?;
             let count = args.maybe_number("sector count")?;
+            let budget = parse_budget(args)?;
             args.end()?;
             let geometry = controller.geometry()?;
             let sectors = geometry
@@ -112,19 +116,21 @@ fn dispatch(
             let receipt = match count {
                 Some(count) => {
                     let mut stream = input_stream(&path)?;
-                    controller.write_from(start, count, &mut stream)?
+                    controller.write_from_within(start, count, &mut stream, budget)?
                 }
                 None => {
                     let bytes = read_input(&path, length.min(64 * 1024 * 1024))?;
-                    controller.write(start, &bytes)?
+                    controller.write_within(start, &bytes, budget)?
                 }
             };
             report::line(
                 out,
                 format_args!(
-                    "write_lsn={} start={start} sectors={}",
+                    "write_lsn={} start={start} sectors={} moved={} erased={}",
                     receipt.lsn,
-                    receipt.entries.len()
+                    receipt.entries.len(),
+                    receipt.foreground_maintenance.moved_pages,
+                    receipt.foreground_maintenance.erased_blocks,
                 ),
             )?;
             if let Some(maintenance) = receipt.foreground_gc {
@@ -148,8 +154,9 @@ fn dispatch(
         "write-plan" => {
             let start = args.number("start LBA")?;
             let count = args.number("sector count")?;
+            let budget = parse_budget(args)?;
             args.end()?;
-            report::admission(out, &controller.plan_write(start, count)?)?;
+            report::admission(out, &controller.plan_write_within(start, count, budget)?)?;
         }
         "map" => {
             let span = match args.maybe_number("start LBA")? {
@@ -359,6 +366,27 @@ impl Global {
             None => controller,
         })
     }
+}
+
+/// Parses optional foreground maintenance caps. With no flags the legacy
+/// single-step foreground contract applies; an explicit zero forbids that
+/// kind of work, and a larger erase cap permits a multi-step write.
+fn parse_budget(args: &mut Arguments) -> Result<MaintenanceBudget> {
+    let mut budget = MaintenanceBudget::legacy_single_step();
+    while let Some(flag) = args.peek_word() {
+        match flag {
+            "--max-moves" => {
+                args.skip();
+                budget.max_moved_pages = args.number("maximum moved pages")?;
+            }
+            "--max-erases" => {
+                args.skip();
+                budget.max_erased_blocks = args.number("maximum erased blocks")?;
+            }
+            _ => break,
+        }
+    }
+    Ok(budget)
 }
 
 fn input_stream(path: &Path) -> Result<Box<dyn Read>> {

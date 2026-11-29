@@ -1,6 +1,7 @@
 use crate::allocator::{Placement, Pool};
 use crate::controller::Session;
 use crate::journal::{Health, Origin, Record};
+use crate::reclaim::MaintenanceBudget;
 use crate::{Controller, Error, PageAddress, Result};
 
 use super::{MaintenancePlan, PlanKind};
@@ -23,6 +24,33 @@ pub struct MaintenanceReport {
     pub source_erase_count: u64,
     pub source_health: Health,
     pub available_change: i64,
+}
+
+/// Every maintenance step a single foreground host write drove, together
+/// with the budget actually consumed. A write only reaches this point once
+/// admission has confirmed the full sequence fits inside the caller's cap.
+#[derive(Clone, Debug, Eq, PartialEq, Default)]
+pub struct ForegroundMaintenance {
+    pub reports: Vec<MaintenanceReport>,
+    pub moved_pages: usize,
+    pub erased_blocks: usize,
+}
+
+impl ForegroundMaintenance {
+    fn record(&mut self, report: MaintenanceReport) {
+        self.moved_pages += report.moves.len();
+        self.erased_blocks += 1;
+        self.reports.push(report);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.reports.is_empty()
+    }
+
+    /// The first step, retained for callers that only drive one GC action.
+    pub fn first(&self) -> Option<&MaintenanceReport> {
+        self.reports.first()
+    }
 }
 
 impl Controller {
@@ -92,6 +120,37 @@ impl Session<'_> {
             favor_worn: false,
         };
         self.relocate(plan, slots, pool)
+    }
+
+    /// Drives foreground GC until `requested` host pages are available or no
+    /// productive victim remains. Every actual move and erase is charged
+    /// against `budget`; a step is never started when it would exceed the
+    /// remaining cap, so the physical work never breaches the caller's limit.
+    /// Returns the consumed maintenance (empty when existing erased pages
+    /// already cover the request or the budget forbids every candidate).
+    pub fn foreground_maintenance(
+        &mut self,
+        requested: usize,
+        mut budget: MaintenanceBudget,
+    ) -> Result<ForegroundMaintenance> {
+        let mut done = ForegroundMaintenance::default();
+        let mut slots = self.placement()?;
+        while slots.available(Pool::Host) < requested {
+            let Some(plan) = self.choose_gc(&slots, true) else {
+                break;
+            };
+            // Enforce the hard cap before any physical action begins.
+            if !budget.allows_step(plan.live_pages, 1) {
+                break;
+            }
+            let report = self.execute_gc(&slots, plan)?;
+            budget.consume(report.moves.len(), 1);
+            done.record(report);
+            // Reconcile the placement from durable media: only the confirmed
+            // erase above returned pages to the allocatable pool.
+            slots = self.placement()?;
+        }
+        Ok(done)
     }
 
     fn relocate(

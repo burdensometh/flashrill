@@ -190,8 +190,23 @@ pub(super) fn admission(out: &mut dyn Write, item: &WritePlan) -> Result<()> {
         item.status, item.lsn, item.requested_sectors, item.mapped_in_range, item.erased_pages,
         item.protected_pages, item.immediately_available, item.estimated_after_step,
     ))?;
-    if let Some(candidate) = &item.candidate {
-        plan(out, Some(candidate))?;
+    line(out, format_args!(
+        "budget_moves={} budget_erases={} projected_host_available={} budget_limited={} planned_steps={} planned_moves={} planned_erases={}",
+        item.budget.max_moved_pages,
+        item.budget.max_erased_blocks,
+        item.projected_available,
+        item.budget_limited,
+        item.budget_use.steps,
+        item.budget_use.moved_pages,
+        item.budget_use.erased_blocks,
+    ))?;
+    for step in &item.maintenance {
+        plan(out, Some(step))?;
+    }
+    if item.maintenance.is_empty() {
+        if let Some(candidate) = &item.candidate {
+            plan(out, Some(candidate))?;
+        }
     }
     Ok(())
 }

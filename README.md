@@ -53,10 +53,23 @@ the command.
   after a whole-block erase. Zero-length reads, writes and TRIM within
   the logical extent, including at its endpoint, leave the mapping alone.
 - The allocator protects at least a block of erased pages for relocation.
-  On space pressure a host write can try one productive GC step. If the
-  remaining budget cannot accommodate the full range, it rejects the write.
-  `write-plan` explains available and protected pages for an identified
-  journal prefix. It acquires no reservation.
+  Foreground maintenance is bounded by an explicit `MaintenanceBudget` naming
+  the largest number of live pages a write may relocate and the largest number
+  of blocks it may erase; these caps constrain the *actual* moves and erases,
+  not just an estimate. A zero budget still programs from already-erased host
+  pages but never relocates or erases. The plain `write`/`write_from` methods
+  and bare CLI `write` use the legacy single-step budget; `write_within`,
+  `write_from_within` and the CLI `--max-moves`/`--max-erases` flags select a
+  custom budget that can chain several productive GC steps. The budget is
+  enforced before any host page is programmed: when even the allowed
+  maintenance cannot free enough pages, the whole host write is rejected with
+  no mapping published. Any GC step that did run stays durable, and only the
+  capacity its confirmed erase released enters the allocatable pool; an
+  explicit `gc` then lets the caller retry the identical write. `write-plan`
+  explains available and protected pages for an identified journal prefix and,
+  with the same flags, previews the exact maintenance sequence, the projected
+  host-available total and a `budget-exhausted` admission. It acquires no
+  reservation.
   Run `gc` to request more maintenance. A successful step reports how
   many pages it actually moved, which block it erased and the net space.
 - Static leveling selects a sealed live block with sufficiently low wear,

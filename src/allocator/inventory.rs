@@ -116,4 +116,20 @@ impl Inventory {
         };
         Ok((inventory, free_slots))
     }
+
+    /// Recomputes the cross-block totals after a planning projection mutates
+    /// individual block reports. The reserve size is fixed by geometry.
+    pub(crate) fn reaggregate(&mut self) {
+        self.live = self.blocks.iter().map(|block| block.live).sum();
+        self.stale = self.blocks.iter().map(|block| block.stale).sum();
+        self.torn = self.blocks.iter().map(|block| block.torn).sum();
+        self.held_erased = self.blocks.iter().map(|block| block.held_erased).sum();
+        let ready_pages = self
+            .blocks
+            .iter()
+            .map(BlockReport::placeable)
+            .sum::<usize>();
+        self.ready_pages = ready_pages;
+        self.host_pages = ready_pages.saturating_sub(self.reserve_pages);
+    }
 }
