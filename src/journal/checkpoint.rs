@@ -35,7 +35,11 @@ pub(crate) fn save_checkpoint(path: &Path, identity: [u8; 16], state: &State) ->
             Health::Retired(BadReason::Factory) => 1,
             Health::Retired(BadReason::Operator) => 2,
             Health::Retired(BadReason::Endurance) => 3,
-            Health::Erasing(_) => unreachable!("checked pending erase"),
+            Health::Quarantined(BadReason::Operator) => 4,
+            Health::Quarantined(BadReason::Endurance) => 5,
+            Health::Quarantined(BadReason::Factory) | Health::Erasing(_) => {
+                unreachable!("checked invalid health")
+            }
         });
         body.u64(block.bad_lsn.unwrap_or(0));
     }
@@ -44,6 +48,31 @@ pub(crate) fn save_checkpoint(path: &Path, identity: [u8; 16], state: &State) ->
         entry.encode(&mut body);
     }
     state.counters.encode(&mut body);
+    // Quarantine evidence is optional so checkpoints written before quarantine
+    // existed still decode. Legacy retired blocks simply have no entry, and
+    // a device that never quarantined writes the original layout unchanged.
+    if state
+        .blocks
+        .iter()
+        .any(|block| block.quarantine_lsn.is_some())
+    {
+        let quarantined = state
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(block, state)| state.quarantine_lsn.map(|lsn| (block as u32, lsn)));
+        body.count(
+            state
+                .blocks
+                .iter()
+                .filter(|b| b.quarantine_lsn.is_some())
+                .count(),
+        )?;
+        for (block, lsn) in quarantined {
+            body.u32(block);
+            body.u64(lsn);
+        }
+    }
 
     let mut out = Encode::default();
     out.bytes(MAGIC);
@@ -108,13 +137,34 @@ pub(crate) fn load_checkpoint(
             return Err(input.invalid("invalid checkpoint mapping"));
         }
         let block = state.blocks[entry.address.block as usize];
-        if block.epoch != entry.address.epoch || block.health != Health::Ready {
+        if block.epoch != entry.address.epoch
+            || !matches!(block.health, Health::Ready | Health::Quarantined(_))
+        {
             return Err(input.invalid("checkpoint mapping references invalid block state"));
         }
         entries.push(entry);
     }
     state.mapping.apply_batch(&entries)?;
     state.counters = Counters::decode(&mut input, geometry, &state.blocks)?;
+    if input.remaining() > 0 {
+        let count = input.count(geometry.blocks as usize, 12)?;
+        for _ in 0..count {
+            let block = input.u32()?;
+            let lsn = input.u64()?;
+            let saved = state
+                .blocks
+                .get_mut(block as usize)
+                .ok_or_else(|| input.invalid("quarantine evidence names an unknown block"))?;
+            if saved.quarantine_lsn.is_some()
+                || !matches!(saved.health, Health::Quarantined(_) | Health::Retired(_))
+                || lsn == 0
+                || lsn > state.last_lsn
+            {
+                return Err(input.invalid("quarantine evidence disagrees with block state"));
+            }
+            saved.quarantine_lsn = Some(lsn);
+        }
+    }
     input.finish()?;
     Ok(state)
 }
@@ -126,11 +176,14 @@ fn block(input: &mut Decode<'_>, geometry: Geometry, lsn: u64) -> Result<BlockSt
         1 => Health::Retired(BadReason::Factory),
         2 => Health::Retired(BadReason::Operator),
         3 => Health::Retired(BadReason::Endurance),
+        4 => Health::Quarantined(BadReason::Operator),
+        5 => Health::Quarantined(BadReason::Endurance),
         _ => return Err(input.invalid("unknown checkpoint block health")),
     };
     let bad = input.u64()?;
     let bad_lsn = match health {
         Health::Ready if bad == 0 && erases < geometry.erase_limit => None,
+        Health::Quarantined(_) if bad == 0 && erases < geometry.erase_limit => None,
         Health::Retired(BadReason::Factory) if bad == 0 && erases == 0 => Some(0),
         Health::Retired(BadReason::Operator)
             if bad > 0 && bad <= lsn && erases < geometry.erase_limit =>
@@ -149,5 +202,6 @@ fn block(input: &mut Decode<'_>, geometry: Geometry, lsn: u64) -> Result<BlockSt
         erase_count: erases,
         health,
         bad_lsn,
+        quarantine_lsn: None,
     })
 }

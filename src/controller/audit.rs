@@ -95,7 +95,9 @@ impl Controller {
                     Slot::Torn => out.torn += 1,
                     Slot::Programmed(tag) => {
                         out.dirty += 1;
-                        if block.health == Health::Ready && tag.erase_epoch != address.epoch {
+                        if matches!(block.health, Health::Ready | Health::Quarantined(_))
+                            && tag.erase_epoch != address.epoch
+                        {
                             out.issue(AuditProblem::WrongEraseEpoch, address, Some(tag.lba));
                         }
                         if tag.program_id > state.last_lsn {

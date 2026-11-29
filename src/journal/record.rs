@@ -51,6 +51,25 @@ pub enum BadReason {
     Endurance,
 }
 
+impl BadReason {
+    pub(crate) fn index(self) -> u8 {
+        match self {
+            Self::Factory => 0,
+            Self::Operator => 1,
+            Self::Endurance => 2,
+        }
+    }
+
+    pub(crate) fn decode(input: &mut Decode<'_>) -> Result<Self> {
+        match input.u8()? {
+            0 => Ok(Self::Factory),
+            1 => Ok(Self::Operator),
+            2 => Ok(Self::Endurance),
+            _ => Err(input.invalid("unknown retirement reason")),
+        }
+    }
+}
+
 impl fmt::Display for BadReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -100,6 +119,10 @@ pub(crate) enum Record {
     Retire {
         block: u32,
     },
+    Quarantine {
+        block: u32,
+        reason: BadReason,
+    },
 }
 
 impl Record {
@@ -114,6 +137,7 @@ impl Record {
             Self::EraseDone { .. } => "erase-done",
             Self::EraseRetry { .. } => "erase-retry",
             Self::Retire { .. } => "retire",
+            Self::Quarantine { .. } => "quarantine",
         }
     }
 
@@ -145,6 +169,7 @@ impl Record {
             } => format!("start={start} count={count} removed={removed}"),
             Self::Erase { block, epoch } => format!("block={block} old_epoch={epoch}"),
             Self::Retire { block } => format!("block={block}"),
+            Self::Quarantine { block, reason } => format!("block={block} reason={reason}"),
         }
     }
 
@@ -160,6 +185,7 @@ impl Record {
             Self::EraseDone { .. } => 7,
             Self::Retire { .. } => 8,
             Self::EraseRetry { .. } => 9,
+            Self::Quarantine { .. } => 10,
         };
         out.u8(code);
         match self {
@@ -199,6 +225,10 @@ impl Record {
                 out.u64(*epoch);
             }
             Self::Retire { block } => out.u32(*block),
+            Self::Quarantine { block, reason } => {
+                out.u32(*block);
+                out.u8(reason.index());
+            }
         }
         Ok(out.0)
     }
@@ -256,6 +286,10 @@ impl Record {
                 block: input.u32()?,
             },
             9 => Self::EraseRetry { id: input.u64()? },
+            10 => Self::Quarantine {
+                block: input.u32()?,
+                reason: BadReason::decode(&mut input)?,
+            },
             _ => return Err(Error::Corrupt("unknown journal event type".into())),
         };
         input.finish()?;

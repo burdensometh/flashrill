@@ -59,6 +59,8 @@ impl Placement {
         }
         match pool {
             Pool::Host => true,
+            // A quarantined source may only be drained to healthy space, never
+            // to another quarantined block.
             Pool::Move {
                 source,
                 minimum_wear,

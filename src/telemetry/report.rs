@@ -124,6 +124,7 @@ impl Counters {
 pub struct WearSummary {
     pub all: BTreeMap<u64, usize>,
     pub writable: BTreeMap<u64, usize>,
+    pub quarantined: usize,
     pub retired: usize,
     pub erasing: usize,
 }
@@ -144,6 +145,7 @@ impl WearSummary {
             match block.health {
                 Health::Ready => *result.writable.entry(block.erase_count).or_default() += 1,
                 Health::Erasing(_) => result.erasing += 1,
+                Health::Quarantined(_) => result.quarantined += 1,
                 Health::Retired(_) => result.retired += 1,
             }
         }

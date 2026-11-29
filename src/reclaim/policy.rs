@@ -35,6 +35,7 @@ pub enum CandidateReason {
     Eligible,
     PendingErase,
     PendingProgram,
+    Quarantined,
     BadBlock,
     NoReclaimablePages,
     NoLiveData,
@@ -50,6 +51,7 @@ impl CandidateReason {
             Self::Eligible => "eligible",
             Self::PendingErase => "pending-erase",
             Self::PendingProgram => "pending-program",
+            Self::Quarantined => "quarantined",
             Self::BadBlock => "bad-block",
             Self::NoReclaimablePages => "no-reclaimable-pages",
             Self::NoLiveData => "no-live-data",
@@ -190,6 +192,7 @@ impl Session<'_> {
         decision.reason = match source.state.health {
             Health::Erasing(_) => CandidateReason::PendingErase,
             Health::Retired(_) => CandidateReason::BadBlock,
+            Health::Quarantined(_) => CandidateReason::Quarantined,
             Health::Ready if source.pending != 0 => CandidateReason::PendingProgram,
             Health::Ready => match kind {
                 PlanKind::GarbageCollect if decision.stale == 0 => {

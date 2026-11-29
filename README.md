@@ -21,6 +21,8 @@ dd if=/dev/zero bs=512 count=3 status=none | "$fr" --root var/device write 0 - 3
 "$fr" --root var/device read 0 3 - | sha256sum
 "$fr" --root var/device stats --blocks
 "$fr" --root var/device gc-plan --explain
+"$fr" --root var/device quarantine 0
+"$fr" --root var/device drain 0
 "$fr" --root var/device checkpoint
 "$fr" --root var/device recover
 ```
@@ -65,6 +67,18 @@ the command.
   `wear-plan` and `wear` to inspect and apply one step. `retire N` drains an
   operator-selected block before permanently disallowing allocations.
   The ledger distinguishes operator, factory and endurance retirement.
+- `quarantine N` withdraws a block that should stop receiving programming
+  while its contents are still needed. From that confirmation the block is
+  never chosen for a new host write or a relocation destination, but its
+  existing live pages stay readable and may be moved out. `drain N`
+  relocates those pages to healthy space and then retires the block; a
+  plain `retire N` finishes the same block. The withdrawal is durable: a
+  restart before the drain completes leaves the block quarantined, and only
+  the completed drain ends it as formally retired. Retirement keeps the
+  first reason — an operator quarantine retires as operator — and the
+  original quarantine LSN is inherited. Blocks retired before quarantine
+  existed keep their recorded reason and wear count with no first-quarantine
+  evidence.
 - `inspect` and `recover --plan` show the verified log prefix and unresolved
   physical actions without changing files. `recover` or the next writable
   operation reconciles unfinished writes and erases. `verify` checks each

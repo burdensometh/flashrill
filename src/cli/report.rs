@@ -88,10 +88,10 @@ pub(super) fn stats(out: &mut dyn Write, item: &DeviceReport, blocks: bool) -> R
     )?;
     journal(out, &item.journal)?;
     line(out, format_args!(
-        "live={} stale={} torn={} reserve={} ready={} host_available={} scanned={} retired={} erasing={} pending_programs={} held_erased={} scan_reads={} scan_bytes={}",
+        "live={} stale={} torn={} reserve={} ready={} host_available={} scanned={} quarantined={} retired={} erasing={} pending_programs={} held_erased={} scan_reads={} scan_bytes={}",
         inventory.live, inventory.stale, inventory.torn, inventory.reserve_pages, inventory.ready_pages,
-        inventory.host_pages, inventory.scanned_slots, item.wear.retired, item.wear.erasing, item.pending_programs,
-        inventory.held_erased, inventory.scan_io.read_calls, inventory.scan_io.read_bytes,
+        inventory.host_pages, inventory.scanned_slots, item.wear.quarantined, item.wear.retired, item.wear.erasing,
+        item.pending_programs, inventory.held_erased, inventory.scan_io.read_calls, inventory.scan_io.read_bytes,
     ))?;
     let amplification = item
         .write_amplification()
@@ -131,9 +131,10 @@ pub(super) fn stats(out: &mut dyn Write, item: &DeviceReport, blocks: bool) -> R
     if blocks {
         for block in &inventory.blocks {
             line(out, format_args!(
-                "block={} epoch={} erase_count={} state={} retired_lsn={:?} live={} stale={} torn={} erased={} placeable={} role={} pending={}",
+                "block={} epoch={} erase_count={} state={} retired_lsn={:?} quarantine_lsn={:?} live={} stale={} torn={} erased={} placeable={} role={} pending={}",
                 block.block, block.state.epoch, block.state.erase_count, block.state.health, block.state.bad_lsn,
-                block.live, block.stale, block.torn, block.erased, block.placeable(), block.role(), block.pending,
+                block.state.quarantine_lsn, block.live, block.stale, block.torn, block.erased, block.placeable(),
+                block.role(), block.pending,
             ))?;
         }
     }

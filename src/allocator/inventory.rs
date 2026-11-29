@@ -29,9 +29,15 @@ impl BlockReport {
             && self.state.health == Health::Ready
     }
 
+    /// A quarantined block still holds readable pages that may be drained.
+    pub fn quarantined(&self) -> bool {
+        matches!(self.state.health, Health::Quarantined(_))
+    }
+
     pub fn role(&self) -> &'static str {
         match self.state.health {
             Health::Erasing(_) => "erasing",
+            Health::Quarantined(_) => "quarantined",
             Health::Retired(_) => "retired",
             Health::Ready if self.erased == 0 => "sealed",
             Health::Ready if self.open() => "open",

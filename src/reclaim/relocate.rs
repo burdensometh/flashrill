@@ -1,6 +1,6 @@
 use crate::allocator::{Placement, Pool};
 use crate::controller::Session;
-use crate::journal::{Health, Origin, Record};
+use crate::journal::{BadReason, Health, Origin, Record};
 use crate::{Controller, Error, PageAddress, Result};
 
 use super::{MaintenancePlan, PlanKind};
@@ -57,6 +57,54 @@ impl Controller {
             .health;
         if matches!(health, Health::Retired(_)) {
             return Ok(None);
+        }
+        let slots = session.placement()?;
+        let source = &slots.inventory.blocks[block as usize];
+        let pool = Pool::Retire { source: block };
+        let plan = MaintenancePlan {
+            kind: PlanKind::Retire,
+            block,
+            live_pages: source.live,
+            destination_pages: slots.available(pool),
+            expected_available_change: -(source.placeable() as i64 + source.live as i64),
+            erase_retires_source: false,
+        };
+        session.relocate(plan, &slots, pool).map(Some)
+    }
+
+    /// Stops new writes and relocation targets for a block. Live pages stay
+    /// readable and eligible to be drained by [`retire_block`].
+    ///
+    /// A block already withdrawn or retired is left unchanged.
+    pub fn quarantine_block(&self, block: u32) -> Result<bool> {
+        let mut session = self.writable()?;
+        let health = session
+            .state
+            .block(block)
+            .map_err(|_| Error::Invalid(format!("unknown block {block}")))?
+            .health;
+        if !matches!(health, Health::Ready) {
+            return Ok(false);
+        }
+        session.append(Record::Quarantine {
+            block,
+            reason: BadReason::Operator,
+        })?;
+        Ok(true)
+    }
+
+    /// Relocates the remaining live pages of a quarantined block and retires
+    /// it. The block must already be quarantined, so a drain cannot begin an
+    /// ordinary reclaim step by surprise.
+    pub fn drain_block(&self, block: u32) -> Result<Option<MaintenanceReport>> {
+        let mut session = self.writable()?;
+        let health = session
+            .state
+            .block(block)
+            .map_err(|_| Error::Invalid(format!("unknown block {block}")))?
+            .health;
+        if !matches!(health, Health::Quarantined(_)) {
+            return Err(Error::Invalid(format!("block {block} is not quarantined")));
         }
         let slots = session.placement()?;
         let source = &slots.inventory.blocks[block as usize];
@@ -135,10 +183,14 @@ impl Session<'_> {
                 "relocated source block {source} remains referenced"
             )));
         }
-        let completed_lsn = match plan.kind {
-            PlanKind::Retire => self.append(Record::Retire { block: source })?,
-            PlanKind::GarbageCollect | PlanKind::Wear => self.erase_block(source)?,
-        };
+        // Draining a quarantined block finishes by retiring it. It was already
+        // withdrawn from new writes and moves, so no erase is attempted.
+        let completed_lsn =
+            if plan.kind == PlanKind::Retire || self.state.block(source)?.quarantined() {
+                self.append(Record::Retire { block: source })?
+            } else {
+                self.erase_block(source)?
+            };
         let state = self.state.block(source)?;
         Ok(MaintenanceReport {
             kind: plan.kind,

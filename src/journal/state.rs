@@ -11,6 +11,9 @@ use super::{BadReason, Origin, Program, Record};
 pub enum Health {
     Ready,
     Erasing(u64),
+    /// No longer eligible for programming. Live pages may remain and are
+    /// still readable and relocatable; the block retires once drained.
+    Quarantined(BadReason),
     Retired(BadReason),
 }
 
@@ -19,6 +22,7 @@ impl fmt::Display for Health {
         match self {
             Self::Ready => f.write_str("ready"),
             Self::Erasing(id) => write!(f, "erasing:{id}"),
+            Self::Quarantined(reason) => write!(f, "quarantined:{reason}"),
             Self::Retired(reason) => write!(f, "retired:{reason}"),
         }
     }
@@ -29,7 +33,12 @@ pub struct BlockState {
     pub epoch: u64,
     pub erase_count: u64,
     pub health: Health,
+    /// Retirement evidence: the LSN that made the block unavailable for
+    /// programming. A quarantined block has no retirement record yet.
     pub bad_lsn: Option<u64>,
+    /// First durable quarantine evidence. Legacy blocks retired before
+    /// quarantine existed have none, so this stays blank for them.
+    pub quarantine_lsn: Option<u64>,
 }
 
 impl Default for BlockState {
@@ -39,7 +48,14 @@ impl Default for BlockState {
             erase_count: 0,
             health: Health::Ready,
             bad_lsn: None,
+            quarantine_lsn: None,
         }
+    }
+}
+
+impl BlockState {
+    pub fn quarantined(&self) -> bool {
+        matches!(self.health, Health::Quarantined(_))
     }
 }
 
@@ -130,14 +146,22 @@ impl State {
                 self.counters.retry_erase()?;
             }
             Record::Retire { block } => {
-                if self.block(block)?.health != Health::Ready || !self.unreferenced(block) {
+                let prior = self.block(block)?;
+                let drainable = matches!(prior.health, Health::Ready | Health::Quarantined(_));
+                if !drainable || !self.unreferenced(block) {
                     return Err(Error::Corrupt(format!(
                         "retirement of referenced or unavailable block {block}"
                     )));
                 }
-                self.blocks[block as usize].health = Health::Retired(BadReason::Operator);
-                self.blocks[block as usize].bad_lsn = Some(lsn);
+                let reason = match prior.health {
+                    Health::Quarantined(reason) => reason,
+                    _ => BadReason::Operator,
+                };
+                let block = &mut self.blocks[block as usize];
+                block.health = Health::Retired(reason);
+                block.bad_lsn = Some(lsn);
             }
+            Record::Quarantine { block, reason } => self.quarantine(lsn, block, reason)?,
         }
         self.last_lsn = lsn;
         Ok(())
@@ -279,6 +303,31 @@ impl State {
         self.prepared_slots
             .range((block, 0)..=(block, u32::MAX))
             .map(|(_, page)| *page)
+    }
+
+    fn quarantine(&mut self, lsn: u64, block: u32, reason: BadReason) -> Result<()> {
+        // Quarantine may stop a block that still holds live pages, but it must
+        // not be applied while an unresolved program has a reserved slot, since
+        // that program could still publish onto the block.
+        let pending = self
+            .prepared_slots
+            .range((block, 0)..=(block, u32::MAX))
+            .next()
+            .is_some();
+        if self.block(block)?.health != Health::Ready || pending {
+            return Err(Error::Corrupt(format!(
+                "quarantine of unavailable block {block}"
+            )));
+        }
+        if matches!(reason, BadReason::Factory) {
+            return Err(Error::Corrupt(
+                "factory retirement is a formatting fact, not a quarantine".into(),
+            ));
+        }
+        let block = &mut self.blocks[block as usize];
+        block.health = Health::Quarantined(reason);
+        block.quarantine_lsn = Some(lsn);
+        Ok(())
     }
 
     fn erase_done(&mut self, lsn: u64, id: u64) -> Result<()> {

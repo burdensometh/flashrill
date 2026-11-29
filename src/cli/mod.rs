@@ -31,6 +31,8 @@ Usage: flashrill [--root DIR] [--gates DIR] [--gate-timeout-ms N] COMMAND
   gc [STEPS]                   Relocate and erase up to STEPS victims
   wear-plan [--explain]         Show a static wear-leveling candidate
   wear                         Perform one static wear-leveling step
+  quarantine BLOCK             Stop new writes and moves to a block, keeping live data
+  drain BLOCK                  Relocate a quarantined block's live pages and retire it
   retire BLOCK                 Drain and retire a block
   workload TRACE               Run and independently check a fresh-device trace
   help | version
@@ -269,20 +271,29 @@ fn dispatch(
             }
             report::line(out, format_args!("gc_steps={completed}"))?;
         }
-        "wear" | "retire" => {
-            let block = if command == "retire" {
-                Some(args.number("block")?)
-            } else {
+        "wear" | "retire" | "drain" => {
+            let block = if command == "wear" {
                 None
+            } else {
+                Some(args.number("block")?)
             };
             args.end()?;
             let result = match block {
+                Some(block) if command == "drain" => controller.drain_block(block)?,
                 Some(block) => controller.retire_block(block)?,
                 None => controller.level_step()?,
             };
             match result {
                 Some(item) => report::maintenance(out, &item)?,
                 None => report::line(out, format_args!("result=no-step"))?,
+            }
+        }
+        "quarantine" => {
+            let block = args.number("block")?;
+            args.end()?;
+            match controller.quarantine_block(block)? {
+                true => report::line(out, format_args!("quarantine=applied block={block}"))?,
+                false => report::line(out, format_args!("quarantine=unchanged block={block}"))?,
             }
         }
         "audit" => {

@@ -48,12 +48,20 @@ The 36-byte file header has `FRLOG1\0\0`, the device identity,
 | 7 EraseDone | `erase_id:u64` |
 | 8 Retire | `block:u32` |
 | 9 EraseRetry | `erase_id:u64` |
+| 10 Quarantine | `block:u32, reason:u8` |
 
 Origins 0–3 are host, GC, wear and operator retirement. The initial
 program and erase IDs are the LSN of the corresponding intent. A host
 program establishes a new logical version equal to its program ID. A
 relocation preserves its prior logical version. MapCommit consumes complete
 programs with matching predecessors and publishes their incoming receipts.
+Quarantine reasons 0–2 are factory, operator and endurance; a quarantine
+record names operator or endurance, and factory is a formatting fact rather
+than a quarantine. A Quarantine frame withdraws a ready block from new
+program intents and relocation targets at its own LSN while leaving its live
+mappings intact. A later Retire for the same block is accepted only when the
+block has no live or reserved pages; it preserves the quarantine's reason
+and records its own retirement LSN. Erase intents apply only to ready blocks.
 All verified frames up to the checkpoint are covered by that checkpoint,
 even if still present in the journal after interruption. A short final
 frame is ignored by read-only open and discarded by writable recovery.
@@ -65,16 +73,25 @@ The file has eight-byte magic `FRCKPT1\0`, the device identity,
 `body_bytes:u32`, body and a CRC32C over all the preceding bytes.
 The body stores the confirmed `lsn:u64`, block table `count:u32` and
 one row per block in physical order. Each row holds `erase_count:u64`,
-health tag and `bad_lsn:u64`. Health tags 0–3 are ready, factory bad,
-operator retired and endurance retired. Each row's epoch equals its
-completed erase count. Factory entries have bad LSN zero. A ready row
-has no bad record.
+health tag and `bad_lsn:u64`. Health tags 0–5 are ready, factory bad,
+operator retired, endurance retired, operator quarantined and endurance
+quarantined. Each row's epoch equals its completed erase count. Factory
+entries have bad LSN zero. A ready or quarantined row has no bad record;
+a quarantined row may still hold live mappings.
 
 Next come `map_count:u32`, that many mapping receipts in LBA order and
 eleven 64-bit counters: committed host bytes, four program-origin page
 counts, published move pages, completed orphan pages, torn abandoned
 programs, trimmed pages, completed erases, and erase retry requests.
-Pending operations are resolved before taking a checkpoint.
+
+A checkpoint may then carry a quarantine-evidence section:
+`quarantine_count:u32` followed by that many `block:u32, lsn:u64` rows.
+Each row repeats the LSN of a block's first Quarantine record, so a
+quarantine that has since retired keeps its originating evidence. The
+section is absent from checkpoints written before quarantine existed; such
+legacy blocks decode with no first-quarantine LSN while retaining their
+original reason, `bad_lsn` and wear count. During a readable prefix,
+pending operations are resolved before taking a checkpoint.
 
 The writer syncs the checkpoint draft, renames it over the previous
 checkpoint, syncs the containing directory, then replaces the journal
