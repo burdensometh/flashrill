@@ -8,7 +8,7 @@ use flashrill::journal::Health;
 use flashrill::{Boundary, Controller, Error};
 
 #[test]
-fn synced_unpublished_page_is_counted_but_never_becomes_live() {
+fn synced_unpublished_batch_is_counted_but_never_becomes_live() {
     let work = Workspace::new();
     let controller = work.format();
     controller.write(0, &data(&[1, 2])).unwrap();
@@ -21,14 +21,38 @@ fn synced_unpublished_page_is_counted_but_never_becomes_live() {
     ));
     let view = Controller::open(work.device()).unwrap();
     assert_eq!(read(&view, 0, 2), data(&[1, 2]));
+    // The whole batch shares one media flush, so both durable intents are
+    // pending when the per-program synchronization boundary fails.
+    assert_eq!(view.statistics().unwrap().pending_programs, 2);
+    view.recover().unwrap();
+    let report = view.statistics().unwrap();
+    assert_eq!(report.programmed_bytes, 4 * 512);
+    assert_eq!(report.host_bytes, 2 * 512);
+    assert_eq!(report.completed_orphans, 2);
+    view.recover().unwrap();
+    assert_eq!(view.statistics().unwrap(), report);
+}
+
+#[test]
+fn single_sector_failed_after_sync_still_counts_one_orphan() {
+    let work = Workspace::new();
+    let controller = work.format();
+    controller.write(0, &data(&[1, 2])).unwrap();
+    let failed = controller
+        .clone()
+        .with_checkpoints(FailAt(Boundary::AfterPageSync, "program="));
+    assert!(matches!(
+        failed.write(0, &data(&[7])),
+        Err(Error::Fault(_))
+    ));
+    let view = Controller::open(work.device()).unwrap();
+    assert_eq!(read(&view, 0, 2), data(&[1, 2]));
     assert_eq!(view.statistics().unwrap().pending_programs, 1);
     view.recover().unwrap();
     let report = view.statistics().unwrap();
     assert_eq!(report.programmed_bytes, 3 * 512);
     assert_eq!(report.host_bytes, 2 * 512);
     assert_eq!(report.completed_orphans, 1);
-    view.recover().unwrap();
-    assert_eq!(view.statistics().unwrap(), report);
 }
 
 #[test]

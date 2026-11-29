@@ -253,6 +253,23 @@ impl Image {
         data: &[u8],
         fault: &dyn Checkpoint,
     ) -> Result<()> {
+        self.write_page(ppa, tag, data, fault)?;
+        let detail = format!("program={} ppa={ppa}", tag.program_id);
+        fault.hit(Boundary::BeforePageSync, &detail)?;
+        self.sync()?;
+        fault.hit(Boundary::AfterPageSync, &detail)
+    }
+
+    /// Writes a complete slot without forcing it to stable storage. The slot
+    /// stays volatile until a later [`Image::sync`] covers it, which lets one
+    /// physical synchronization commit a whole multi-page batch atomically.
+    pub(crate) fn write_page(
+        &self,
+        ppa: PageAddress,
+        tag: PageTag,
+        data: &[u8],
+        fault: &dyn Checkpoint,
+    ) -> Result<()> {
         if data.len() != self.geometry.sector_bytes as usize
             || tag.erase_epoch != ppa.epoch
             || tag.payload_crc != crc32c(data)
@@ -287,10 +304,7 @@ impl Image {
             FOOT,
             offset + (OOB_BYTES + data.len()) as u64,
             fault,
-        )?;
-        fault.hit(Boundary::BeforePageSync, &detail)?;
-        self.sync()?;
-        fault.hit(Boundary::AfterPageSync, &detail)
+        )
     }
 
     pub(crate) fn erase(&self, block: u32, id: u64, fault: &dyn Checkpoint) -> Result<()> {

@@ -39,6 +39,14 @@ the command.
   transient local staging. Every supplied sector is programmed at a new
   physical location. A single durable mapping record publishes the entire
   range. The receipt contains its LSN and each new address and version.
+  The whole range commits through a fixed three-barrier write path that is
+  independent of its length: the program intents sync once, every slot
+  reaches the media in one physical synchronization, then the completion
+  records and the single mapping commit sync once. A crash before that last
+  barrier leaves the entire previous range intact; the fully programmed but
+  unpublished pages are reconciled as orphan pages that still count toward
+  the write-amplification numerator, while only the committed range enters
+  the host-write denominator.
 - A read pins the current committed mapping under the device's shared
   lock. Requests specify a start and count, so the end is exclusive.
   Unmapped sectors read as zeros. A stored all-zero or all-FF sector is
@@ -121,7 +129,7 @@ an arm. Gate timeout defaults to 30 seconds. Rust code can inject a
 | Boundary | Position |
 |---|---|
 | `program-header` | Header written, before page payload |
-| `before-page-sync` / `after-page-sync` | Full page written, around physical synchronization |
+| `before-page-sync` / `after-page-sync` | All pages of a host batch written, around its single shared physical synchronization; the detail names every program id |
 | `before-logical-commit` / `after-logical-commit` | Around the durable host or relocation mapping commit |
 | `before-journal-sync` | Complete event frame written, before file sync |
 | `before-source-erase` | Relocated mapping is durable, before an erase intent |

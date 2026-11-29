@@ -231,15 +231,16 @@ fn write_sectors(
         placement = session.placement()?;
     }
     let targets = placement.reserve(count, Pool::Host)?;
-    let mut entries = Vec::with_capacity(count);
     let mut sector = vec![0; session.state.geometry.sector_bytes as usize];
+    let mut items = Vec::with_capacity(count);
     for (lba, target) in span.zip(targets) {
         input
             .read_exact(&mut sector)
             .map_err(|e| Error::io("read staged input", Path::new("<input>"), e))?;
-        entries.push(session.program(lba, target, &sector, Origin::Host)?);
+        let draft = session.prepare_program(lba, target, &sector, Origin::Host)?;
+        items.push((draft, sector.clone()));
     }
-    let lsn = session.publish(&entries, Origin::Host)?;
+    let (entries, lsn) = session.commit_host_batch(&items)?;
     Ok(WriteReceipt {
         lsn,
         entries,

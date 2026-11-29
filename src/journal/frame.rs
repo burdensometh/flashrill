@@ -155,19 +155,73 @@ impl Journal {
             .seek(SeekFrom::Start(old_length))
             .and_then(|_| self.file.write_all(&frame))
             .map_err(|e| Error::io("append journal frame", &self.path, e))?;
-        if let Err(error) = fault.hit(Boundary::BeforeJournalSync, &context) {
-            self.file
-                .set_len(old_length)
-                .and_then(|()| self.file.sync_all())
-                .map_err(|e| Error::io("roll back failed journal sync", &self.path, e))?;
+        self.info.last_lsn = lsn;
+        self.info.valid_bytes += frame.len() as u64;
+        if let Err(error) = self.sync_pending(&context, old_length, fault) {
+            self.info.last_lsn = lsn - 1;
+            return Err(error);
+        }
+        Ok(lsn)
+    }
+
+    /// Buffers a frame without forcing it to stable storage. The in-memory
+    /// state advances immediately so the frame participates in later frames
+    /// of the same operation. A later [`Journal::flush`] makes the whole
+    /// staged prefix durable; rolling back removes every unsynced frame.
+    pub fn stage(&mut self, state: &mut State, record: Record) -> Result<u64> {
+        let lsn = state.next_lsn()?;
+        let frame = make_frame(lsn, &record)?;
+        state.apply(lsn, record)?;
+        self.file
+            .seek(SeekFrom::Start(self.info.valid_bytes))
+            .and_then(|_| self.file.write_all(&frame))
+            .map_err(|e| Error::io("stage journal frame", &self.path, e))?;
+        self.info.last_lsn = lsn;
+        self.info.valid_bytes += frame.len() as u64;
+        Ok(lsn)
+    }
+
+    /// Durably publishes every frame staged since the matching stable point.
+    /// `stable_lsn`/`stable_length` describe the prefix already known durable.
+    /// A fault or I/O failure truncates back to that prefix and restores the
+    /// journal view; the caller abandons the operation.
+    pub fn flush(
+        &mut self,
+        context: &str,
+        stable_lsn: u64,
+        stable_length: u64,
+        fault: &dyn Checkpoint,
+    ) -> Result<()> {
+        if let Err(error) = self.sync_pending(context, stable_length, fault) {
+            self.info.last_lsn = stable_lsn;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn sync_pending(
+        &mut self,
+        context: &str,
+        stable_length: u64,
+        fault: &dyn Checkpoint,
+    ) -> Result<()> {
+        if let Err(error) = fault.hit(Boundary::BeforeJournalSync, context) {
+            self.roll_back(stable_length)?;
             return Err(error);
         }
         self.file
             .sync_all()
             .map_err(|e| Error::io("sync journal frame", &self.path, e))?;
-        self.info.last_lsn = lsn;
-        self.info.valid_bytes += frame.len() as u64;
-        Ok(lsn)
+        Ok(())
+    }
+
+    fn roll_back(&mut self, stable_length: u64) -> Result<()> {
+        self.file
+            .set_len(stable_length)
+            .and_then(|()| self.file.sync_all())
+            .map_err(|e| Error::io("roll back failed journal sync", &self.path, e))?;
+        self.info.valid_bytes = stable_length;
+        Ok(())
     }
 
     pub fn compact(&self, state: &State, identity: [u8; 16]) -> Result<()> {
