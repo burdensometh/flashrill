@@ -1,10 +1,12 @@
 # FlashRill v1 disk format
 
-A device directory has `image.bin`, `journal.v1`, `checkpoint.v1` and
-`device.lock`. Locking is advisory among FlashRill processes. The files
-of an open device belong to that device. Run experiments on offline
-copies. All integers are unsigned and little-endian. A checksum means
-CRC32C. Binary examples under `samples/v1` use the real writer and reader.
+A device directory has `image.bin`, `journal.v1`, a checkpoint file
+(`checkpoint.v1` on a fresh device, `checkpoint.v2` after the first
+explicit checkpoint) and `device.lock`. Locking is advisory among
+FlashRill processes. The files of an open device belong to that device.
+Run experiments on offline copies. All integers are unsigned and
+little-endian. A checksum means CRC32C. Binary examples under
+`samples/v1` use the real writer and reader.
 
 ## Image
 
@@ -61,23 +63,65 @@ A full invalid header, CRC, footer or a broken sequence is an error.
 
 ## Checkpoint
 
-The file has eight-byte magic `FRCKPT1\0`, the device identity,
-`body_bytes:u32`, body and a CRC32C over all the preceding bytes.
-The body stores the confirmed `lsn:u64`, block table `count:u32` and
-one row per block in physical order. Each row holds `erase_count:u64`,
-health tag and `bad_lsn:u64`. Health tags 0–3 are ready, factory bad,
-operator retired and endurance retired. Each row's epoch equals its
-completed erase count. Factory entries have bad LSN zero. A ready row
-has no bad record.
+A checkpoint file has an eight-byte magic, the device identity,
+`body_bytes:u32`, body and a CRC32C over all the preceding bytes. The body
+stores the confirmed `lsn:u64`, block table `count:u32` and one row per
+block in physical order. Each row holds `erase_count:u64`, health tag and
+`bad_lsn:u64`. Health tags 0–3 are ready, factory bad, operator retired and
+endurance retired. Each row's epoch equals its completed erase count.
+Factory entries have bad LSN zero. A ready row has no bad record.
 
-Next come `map_count:u32`, that many mapping receipts in LBA order and
-eleven 64-bit counters: committed host bytes, four program-origin page
-counts, published move pages, completed orphan pages, torn abandoned
-programs, trimmed pages, completed erases, and erase retry requests.
-Pending operations are resolved before taking a checkpoint.
+After the block table comes the mapping section and eleven 64-bit
+counters: committed host bytes, four program-origin page counts,
+published move pages, completed orphan pages, torn abandoned programs,
+trimmed pages, completed erases, and erase retry requests. Pending
+operations are resolved before taking a checkpoint.
 
-The writer syncs the checkpoint draft, renames it over the previous
-checkpoint, syncs the containing directory, then replaces the journal
-with a new file based at the checkpoint LSN. A crash between the two
-replacements leaves a newer valid checkpoint and its covered journal
-prefix. Recovery verifies frame continuity and applies only the suffix.
+### v1 checkpoint (`checkpoint.v1`, magic `FRCKPT1\0`)
+
+The mapping section is `map_count:u32` followed by that many mapping
+receipts in LBA order, one receipt per mapped sector. A receipt is
+`lba:u64`, page address (`block:u32, page:u32, epoch:u64`),
+`logical_version:u64` and `program_id:u64`. New devices are still
+formatted with a v1 checkpoint, and the v1 reader remains fully
+supported: such a device keeps reading and writing with no migration
+until an explicit checkpoint is taken.
+
+### v2 checkpoint (`checkpoint.v2`, magic `FRCKPT2\0`)
+
+The mapping section is `run_count:u32` followed by run records, each
+describing a contiguous logical extent whose sectors occupy consecutive
+pages of one physical block. A run never spans two blocks. Records are
+ordered by LBA and are mutually disjoint. Two tags are defined:
+
+- Tag 1, single sector: one complete mapping receipt, identical to a v1
+  receipt (40 bytes). Used for isolated sectors.
+- Tag 2, run: `start_lba:u64`, `length:u32`, `first_block:u32`,
+  `first_page:u32`, `epoch:u64`, `first_program_id:u64`,
+  `program_step:u32` and a one-byte version mode. Sector *i* maps to
+  page `first_page + i` of `first_block` at `epoch`, with program id
+  `first_program_id + i * program_step` (`program_step` is never zero).
+  Version mode 0 derives each logical version from its program id, the
+  invariant of a host write. Mode 1 instead stores `length` explicit
+  `logical_version:u64` values, preserving arbitrary prior versions
+  after relocation.
+
+A middle overwrite or TRIM splits a run in place; the untouched sides
+keep their original physical receipts and per-sector versions. Adjacent
+runs that again form one logical, physical and program-id progression
+are re-merged on commit. Reopen decodes runs directly: a point read or
+reclaim-block selection resolves the one run it needs rather than
+expanding the whole extent into per-sector records.
+
+### Upgrade and crash behavior
+
+At the first explicit checkpoint of a v1 device, the writer syncs a
+`checkpoint.v2` draft, renames it into place, removes the old
+`checkpoint.v1` and syncs the directory; the journal is then replaced as
+below. If only `checkpoint.v1` exists it is loaded; once `checkpoint.v2`
+exists it wins and all later checkpoints use v2. A crash before the v2
+rename leaves the v1 checkpoint authoritative and no v2 file; a crash
+afterward leaves the valid v2 checkpoint (the stale v1 copy, if its
+removal was interrupted, is ignored while v2 is present) and its covered
+journal prefix. Recovery verifies frame continuity and applies only the
+suffix.

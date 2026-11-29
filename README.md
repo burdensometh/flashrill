@@ -71,6 +71,10 @@ the command.
   live mapping against the media. `audit` also examines physically stopped,
   stale or abandoned slots. `trace` shows receipts in the current journal
   segment, and `checkpoint` persists a validated state before compacting it.
+  Checkpoints store mappings as compact contiguous runs (`checkpoint.v2`);
+  a fresh device and any existing v1 checkpoint keep working until the first
+  explicit checkpoint upgrades the file while preserving every receipt and
+  logical version.
 
 Ordinary command success exits 0. File I/O errors exit 1, invalid inputs 2,
 corrupt durable metadata 3, insufficient space 4, bad data pages 5 and

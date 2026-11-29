@@ -12,9 +12,14 @@ observe() {
     for name in clean trimmed worn orphan pending-erase; do
         local copy="$work/$side/$name"
         mkdir -p "$copy"
-        for f in checkpoint.v1 device.lock image.bin journal.v1; do
-            cp -- "$device/$name/$f" "$copy/"
-        done
+        cp -- "$device/$name/device.lock" "$device/$name/image.bin" "$device/$name/journal.v1" "$copy/"
+        # Frozen reference samples carry checkpoint.v1; freshly generated
+        # devices may already have been upgraded to checkpoint.v2.
+        if [[ -f $device/$name/checkpoint.v1 ]]; then
+            cp -- "$device/$name/checkpoint.v1" "$copy/"
+        else
+            cp -- "$device/$name/checkpoint.v2" "$copy/"
+        fi
         printf '\nfixture=%s\n' "$name"
         for marker in before after; do
             printf 'phase=%s\n' "$marker"

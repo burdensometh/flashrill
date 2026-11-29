@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use crate::allocator::Placement;
 use crate::fsutil;
+use crate::journal::checkpoint::{upgrade_to_v2, V1_FILE};
 use crate::journal::{self, Journal, JournalInfo, State, TraceEntry};
 use crate::media::Image;
 use crate::telemetry::DeviceReport;
@@ -23,7 +24,6 @@ use crate::{Boundary, Checkpoint, Error, FormatOptions, Geometry, NoFaults, Resu
 
 pub(crate) const IMAGE: &str = "image.bin";
 const LOG: &str = "journal.v1";
-const CHECKPOINT: &str = "checkpoint.v1";
 const LOCK: &str = "device.lock";
 
 #[derive(Clone)]
@@ -100,14 +100,44 @@ impl Controller {
 
     pub fn checkpoint(&self) -> Result<u64> {
         let session = self.writable()?;
-        let target = self.root.join(CHECKPOINT);
         let identity = session.image.identity;
-        let draft = journal::save_checkpoint(&target, identity, &session.state)?;
         let lsn = session.state.last_lsn;
         let detail = format!("checkpoint_lsn={lsn}");
-        self.fault.hit(Boundary::BeforeCheckpointInstall, &detail)?;
-        draft.publish(&target)?;
-        self.fault.hit(Boundary::AfterCheckpointInstall, &detail)?;
+
+        // Devices created by the v1 writer keep the v1 checkpoint until an
+        // explicit checkpoint upgrades them to the compact v2 run format.
+        let v2_path = self.root.join(journal::checkpoint::V2_FILE);
+        if v2_path
+            .try_exists()
+            .map_err(|e| Error::io("find checkpoint", &self.root, e))?
+        {
+            let published =
+                journal::checkpoint::v2::save(&v2_path, identity, &session.state)?;
+            self.fault.hit(Boundary::BeforeCheckpointInstall, &detail)?;
+            published.draft.publish(&published.path)?;
+            // Self-heal a v1 copy left behind by an interrupted upgrade.
+            let stale_v1 = self.root.join(journal::checkpoint::V1_FILE);
+            if stale_v1
+                .try_exists()
+                .map_err(|e| Error::io("find checkpoint", &stale_v1, e))?
+            {
+                fs::remove_file(&stale_v1)
+                    .map_err(|e| Error::io("retire v1 checkpoint", &stale_v1, e))?;
+            }
+            self.fault.hit(Boundary::AfterCheckpointInstall, &detail)?;
+        } else {
+            let (published, stale_v1) =
+                upgrade_to_v2(&self.root, identity, &session.state)?;
+            self.fault.hit(Boundary::BeforeCheckpointInstall, &detail)?;
+            // publish() syncs the directory, so v2 is authoritative once this
+            // returns even if the stale v1 removal below is interrupted.
+            published.draft.publish(&published.path)?;
+            if let Some(v1_path) = stale_v1 {
+                fs::remove_file(&v1_path)
+                    .map_err(|e| Error::io("retire v1 checkpoint", &v1_path, e))?;
+            }
+            self.fault.hit(Boundary::AfterCheckpointInstall, &detail)?;
+        }
         session.journal.compact(&session.state, identity)?;
         Ok(lsn)
     }
@@ -155,7 +185,7 @@ impl Controller {
             ));
         }
         let mut state =
-            journal::load_checkpoint(&self.root.join(CHECKPOINT), image.identity, image.geometry)?;
+            journal::checkpoint::load_checkpoint(&self.root, image.identity, image.geometry)?;
         let journal = Journal::recover(
             &self.root.join(LOG),
             image.identity,
@@ -186,8 +216,9 @@ fn format_device(dir: &Path, options: FormatOptions, identity: [u8; 16]) -> Resu
         .map_err(|e| Error::io("sync device lock", &lock_path, e))?;
     Image::create(&dir.join(IMAGE), options.geometry, identity)?;
     let state = State::blank(options.geometry, &options.factory_bad);
-    let checkpoint = dir.join(CHECKPOINT);
-    journal::save_checkpoint(&checkpoint, identity, &state)?.publish(&checkpoint)?;
+    let checkpoint = dir.join(V1_FILE);
+    journal::checkpoint::v1::save(&checkpoint, identity, &state)?
+        .publish(&checkpoint)?;
     Journal::create(&dir.join(LOG), identity)?;
     fsutil::sync_dir(dir)
 }
