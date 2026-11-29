@@ -32,8 +32,8 @@ pub(super) fn mapping(out: &mut dyn Write, entries: &[MapEntry]) -> Result<()> {
         line(
             out,
             format_args!(
-                "lba={} ppa={} version={} program={}",
-                entry.lba, entry.address, entry.logical_version, entry.program_id
+                "lba={} ppa={} version={} program={} class={}",
+                entry.lba, entry.address, entry.logical_version, entry.program_id, entry.class
             ),
         )?;
     }
@@ -50,8 +50,8 @@ pub(super) fn maintenance(out: &mut dyn Write, item: &MaintenanceReport) -> Resu
         line(
             out,
             format_args!(
-                "moved_lba={} from={} to={} version={}",
-                step.lba, step.previous, step.current, step.version
+                "moved_lba={} from={} to={} version={} class={}",
+                step.lba, step.previous, step.current, step.version, step.class
             ),
         )?;
     }
@@ -88,11 +88,27 @@ pub(super) fn stats(out: &mut dyn Write, item: &DeviceReport, blocks: bool) -> R
     )?;
     journal(out, &item.journal)?;
     line(out, format_args!(
-        "live={} stale={} torn={} reserve={} ready={} host_available={} scanned={} retired={} erasing={} pending_programs={} held_erased={} scan_reads={} scan_bytes={}",
+        "live={} stale={} torn={} reserve={} ready={} host_available={} scanned={} retired={} erasing={} pending_programs={} held_erased={} floating={} scan_reads={} scan_bytes={}",
         inventory.live, inventory.stale, inventory.torn, inventory.reserve_pages, inventory.ready_pages,
         inventory.host_pages, inventory.scanned_slots, item.wear.retired, item.wear.erasing, item.pending_programs,
-        inventory.held_erased, inventory.scan_io.read_calls, inventory.scan_io.read_bytes,
+        inventory.held_erased, inventory.floating_pages, inventory.scan_io.read_calls, inventory.scan_io.read_bytes,
     ))?;
+    for class in [flashrill::DataClass::Hot, flashrill::DataClass::Cold] {
+        let pool = &inventory.pools[class as usize];
+        line(out, format_args!(
+            "pool={} blocks={} live={} stale={} torn={} placeable={} target_pages={} host_quota={}",
+            class, pool.assigned_blocks, pool.live_pages, pool.stale_pages, pool.torn_pages,
+            pool.placeable_pages, pool.target_pages,
+            pool.placeable_pages.saturating_add(inventory.floating_pages).saturating_sub(inventory.reserve_pages),
+        ))?;
+    }
+    line(
+        out,
+        format_args!(
+            "live_hot={} live_cold={}",
+            item.live_hot_pages, item.live_cold_pages
+        ),
+    )?;
     let amplification = item
         .write_amplification()
         .map_or_else(|| "none".into(), |value| format!("{value:.6}"));
@@ -130,10 +146,13 @@ pub(super) fn stats(out: &mut dyn Write, item: &DeviceReport, blocks: bool) -> R
     )?;
     if blocks {
         for block in &inventory.blocks {
+            let class = block
+                .class
+                .map_or_else(|| "-".into(), |class| class.name().to_owned());
             line(out, format_args!(
-                "block={} epoch={} erase_count={} state={} retired_lsn={:?} live={} stale={} torn={} erased={} placeable={} role={} pending={}",
+                "block={} epoch={} erase_count={} state={} retired_lsn={:?} class={} live={} stale={} torn={} erased={} placeable={} role={} pending={}",
                 block.block, block.state.epoch, block.state.erase_count, block.state.health, block.state.bad_lsn,
-                block.live, block.stale, block.torn, block.erased, block.placeable(), block.role(), block.pending,
+                class, block.live, block.stale, block.torn, block.erased, block.placeable(), block.role(), block.pending,
             ))?;
         }
     }
@@ -190,6 +209,21 @@ pub(super) fn admission(out: &mut dyn Write, item: &WritePlan) -> Result<()> {
         item.status, item.lsn, item.requested_sectors, item.mapped_in_range, item.erased_pages,
         item.protected_pages, item.immediately_available, item.estimated_after_step,
     ))?;
+    for pool in &item.pools {
+        line(
+            out,
+            format_args!(
+                "pool={} blocks={} live={} stale={} placeable={} target_pages={} host_quota={}",
+                pool.class,
+                pool.assigned_blocks,
+                pool.live_pages,
+                pool.stale_pages,
+                pool.placeable_pages,
+                pool.target_pages,
+                pool.host_quota,
+            ),
+        )?;
+    }
     if let Some(candidate) = &item.candidate {
         plan(out, Some(candidate))?;
     }

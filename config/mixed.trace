@@ -1,0 +1,20 @@
+# Mixed-temperature trace: long-lived cold spans plus hot churn, with a
+# class change on overwrite, checkpoint, reopen and full readback checks.
+write 0 8 1024 cold
+write 8 16 2048 hot
+write 16 4 77 cold
+write 0 4 83 hot
+trim 20 3
+gc
+write 20 3 135 cold
+read 0 24
+gc
+wear
+checkpoint
+reopen
+read 0 24
+write 4 4 953
+read 0 8
+checkpoint
+reopen
+read 0 24

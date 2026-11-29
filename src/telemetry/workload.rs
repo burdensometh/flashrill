@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::binary::Checksum;
-use crate::mapping::{checked_span, MAX_BATCH_SECTORS};
+use crate::mapping::{checked_span, DataClass, MAX_BATCH_SECTORS};
 use crate::reclaim::MaintenanceReport;
 use crate::{Controller, Error, Geometry, Result};
 
@@ -16,12 +16,25 @@ const MAX_STEPS: usize = 10_000;
 
 #[derive(Clone, Copy, Debug)]
 enum Action {
-    Write { start: u64, sectors: u64, seed: u64 },
-    Read { start: u64, sectors: u64 },
-    Trim { start: u64, sectors: u64 },
+    Write {
+        start: u64,
+        sectors: u64,
+        seed: u64,
+        class: DataClass,
+    },
+    Read {
+        start: u64,
+        sectors: u64,
+    },
+    Trim {
+        start: u64,
+        sectors: u64,
+    },
     Collect,
     Wear,
-    Retire { block: u32 },
+    Retire {
+        block: u32,
+    },
     Checkpoint,
     Reopen,
 }
@@ -170,6 +183,7 @@ impl Workload {
         let _ = device.read(0, reference.high_water, &mut final_check)?;
         final_check.check_complete(reference.high_water)?;
         let final_crc32c = final_check.digest.finish();
+        reference.check_classes(&device)?;
         let state = device.statistics()?;
         reference.check_accounting(&state)?;
         Ok(WorkloadReport {
@@ -199,6 +213,14 @@ fn parse_action(args: &[&str], line: usize) -> Result<Action> {
             start: number(start, line)?,
             sectors: number(sectors, line)?,
             seed: number(seed, line)?,
+            class: DataClass::Hot,
+        },
+        ["write", start, sectors, seed, class] => Action::Write {
+            start: number(start, line)?,
+            sectors: number(sectors, line)?,
+            seed: number(seed, line)?,
+            class: DataClass::parse(class)
+                .map_err(|error| Error::Invalid(format!("workload line {line}: {error}")))?,
         },
         ["read", start, sectors] => Action::Read {
             start: number(start, line)?,
@@ -252,6 +274,7 @@ fn summarize(steps: &[WorkloadStep]) -> BTreeMap<&'static str, Timing> {
 struct Reference {
     geometry: Geometry,
     seeds: BTreeMap<u64, u64>,
+    classes: BTreeMap<u64, DataClass>,
     host_pages: u64,
     trimmed: u64,
     moved: u64,
@@ -265,6 +288,7 @@ impl Reference {
         Self {
             geometry,
             seeds: BTreeMap::new(),
+            classes: BTreeMap::new(),
             host_pages: 0,
             trimmed: 0,
             moved: 0,
@@ -294,6 +318,7 @@ impl Reference {
                 start,
                 sectors,
                 seed,
+                class,
             } => {
                 let mut data = PatternInput {
                     start,
@@ -302,7 +327,7 @@ impl Reference {
                     position: 0,
                     bytes: sectors * width,
                 };
-                let written = device.write_from(start, sectors, &mut data)?;
+                let written = device.write_from_class(start, sectors, &mut data, class)?;
                 result.lsn = written.lsn;
                 result.logical_bytes = sectors * width;
                 result.maintenance = written.foreground_gc;
@@ -316,7 +341,13 @@ impl Reference {
                     if entry.lba != lba {
                         return Err(Error::Corrupt("workload misplaced host sector".into()));
                     }
+                    if entry.class != class {
+                        return Err(Error::Corrupt(
+                            "workload host sector lost its temperature class".into(),
+                        ));
+                    }
                     self.seeds.insert(lba, seed);
+                    self.classes.insert(lba, class);
                 }
                 self.host_pages += sectors;
                 self.high_water = self.high_water.max(start + sectors);
@@ -346,6 +377,7 @@ impl Reference {
                 }
                 for lba in to_remove {
                     self.seeds.remove(&lba);
+                    self.classes.remove(&lba);
                 }
                 self.trimmed += u64::from(done.removed);
                 self.high_water = self.high_water.max(start + sectors);
@@ -381,6 +413,24 @@ impl Reference {
         self.last_lsn = result.lsn;
         result.elapsed_ns = clock.elapsed().as_nanos();
         Ok(result)
+    }
+
+    fn check_classes(&self, device: &Controller) -> Result<()> {
+        let mapped = device.map(0, self.geometry.logical_sectors)?;
+        let mut expected: BTreeMap<u64, DataClass> = BTreeMap::new();
+        for (&lba, &class) in &self.classes {
+            expected.insert(lba, class);
+        }
+        let observed: BTreeMap<u64, DataClass> = mapped
+            .iter()
+            .map(|entry| (entry.lba, entry.class))
+            .collect();
+        if observed != expected {
+            return Err(Error::Corrupt(
+                "workload temperature classes disagree with the independent model".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn check_accounting(&self, state: &DeviceReport) -> Result<()> {

@@ -219,6 +219,9 @@ impl Session<'_> {
                 .max();
         }
         let retire_after = source.state.erase_count + 1 >= self.state.geometry.erase_limit;
+        // The relocation pool is not charged the protected reserve: a step
+        // may spend those pages because the source-block erase restores a
+        // full block of erased pages before the operation completes.
         let pool = Pool::Move {
             source: source.block,
             minimum_wear: decision.required_destination_wear,

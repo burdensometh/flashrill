@@ -207,7 +207,18 @@ impl Record {
         let mut input = Decode::new(bytes, "journal event");
         let record = match input.u8()? {
             1 => {
-                let incoming = MapEntry::decode(&mut input)?;
+                // Original v1 mapping receipts are 40 bytes; class-aware
+                // receipts are 41. A legacy ProgramIntent payload is therefore
+                // 47 bytes without a prior address or 63 bytes with one, and
+                // legacy sectors are treated as hot.
+                let legacy_entry = 40usize;
+                let legacy = bytes.len() == 1 + legacy_entry + 1 + 4 + 1
+                    || bytes.len() == 1 + legacy_entry + 1 + 16 + 4 + 1;
+                let incoming = if legacy {
+                    MapEntry::decode_legacy(&mut input)?
+                } else {
+                    MapEntry::decode(&mut input)?
+                };
                 let previous = match input.u8()? {
                     0 => None,
                     1 => Some(PageAddress::decode(&mut input)?),

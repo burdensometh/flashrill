@@ -4,7 +4,7 @@ mod io;
 mod recovery;
 mod session;
 
-pub use admission::{AdmissionStatus, WritePlan};
+pub use admission::{AdmissionStatus, PoolPlan, WritePlan};
 pub use audit::{AuditProblem, AuditReport, Issue};
 pub use io::{ReadReceipt, ReadView, TrimReceipt, VerifyReport, WriteReceipt};
 pub use recovery::{PendingRecovery, RecoveryAction};

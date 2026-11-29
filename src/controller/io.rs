@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::allocator::Pool;
 use crate::fsutil::{self, Draft};
 use crate::journal::{Origin, Record};
-use crate::mapping::{checked_span, MapEntry, MAX_BATCH_SECTORS};
+use crate::mapping::{checked_span, DataClass, MapEntry, MAX_BATCH_SECTORS};
 use crate::media::IoActivity;
 use crate::reclaim::MaintenanceReport;
 use crate::{Controller, Error, Geometry, Result};
@@ -73,6 +73,12 @@ pub struct VerifyReport {
 
 impl Controller {
     pub fn write(&self, start: u64, data: &[u8]) -> Result<WriteReceipt> {
+        self.write_class(start, data, DataClass::Hot)
+    }
+
+    /// Programs a span with an explicit hot/cold class. Every sector of the
+    /// span receives that class; an overwrite replaces the sector's prior class.
+    pub fn write_class(&self, start: u64, data: &[u8], class: DataClass) -> Result<WriteReceipt> {
         let session = self.load(true, 0)?;
         let geometry = session.state.geometry;
         let width = geometry.sector_bytes as usize;
@@ -82,7 +88,7 @@ impl Controller {
             )));
         }
         let span = write_span(geometry, start, (data.len() / width) as u64)?;
-        write_sectors(session, span, &mut Cursor::new(data))
+        write_sectors(session, span, &mut Cursor::new(data), class)
     }
 
     /// Spools an exact-length input before issuing any physical actions.
@@ -92,6 +98,16 @@ impl Controller {
         start: u64,
         sectors: u64,
         input: &mut impl Read,
+    ) -> Result<WriteReceipt> {
+        self.write_from_class(start, sectors, input, DataClass::Hot)
+    }
+
+    pub fn write_from_class(
+        &self,
+        start: u64,
+        sectors: u64,
+        input: &mut impl Read,
+        class: DataClass,
     ) -> Result<WriteReceipt> {
         let geometry = self.geometry()?;
         let span = write_span(geometry, start, sectors)?;
@@ -114,7 +130,7 @@ impl Controller {
                 "device geometry changed while staging input".into(),
             ));
         }
-        write_sectors(session, span, &mut spool)
+        write_sectors(session, span, &mut spool, class)
     }
 
     pub fn trim(&self, start: u64, sectors: u64) -> Result<TrimReceipt> {
@@ -214,6 +230,7 @@ fn write_sectors(
     mut session: Session<'_>,
     span: Range<u64>,
     input: &mut impl Read,
+    class: DataClass,
 ) -> Result<WriteReceipt> {
     if span.is_empty() {
         return Ok(WriteReceipt {
@@ -230,14 +247,14 @@ fn write_sectors(
         foreground_gc = Some(session.execute_gc(&placement, plan)?);
         placement = session.placement()?;
     }
-    let targets = placement.reserve(count, Pool::Host)?;
+    let targets = placement.reserve(count, Pool::Host { class })?;
     let mut entries = Vec::with_capacity(count);
     let mut sector = vec![0; session.state.geometry.sector_bytes as usize];
     for (lba, target) in span.zip(targets) {
         input
             .read_exact(&mut sector)
             .map_err(|e| Error::io("read staged input", Path::new("<input>"), e))?;
-        entries.push(session.program(lba, target, &sector, Origin::Host)?);
+        entries.push(session.program(lba, target, &sector, Origin::Host, class)?);
     }
     let lsn = session.publish(&entries, Origin::Host)?;
     Ok(WriteReceipt {

@@ -96,9 +96,17 @@ pub(crate) fn load_checkpoint(
         *saved = block(&mut input, geometry, state.last_lsn)?;
     }
     let count = input.count(geometry.logical_sectors as usize, 40)?;
+    // Original v1 mapping receipts are 40 bytes; class-aware receipts are 41.
+    // The body ends with eleven 64-bit counters after the mapping table, so
+    // its remaining size distinguishes the two formats unambiguously.
+    let legacy_entries = input.remaining() == count * 40 + 11 * 8;
     let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
-        let entry = MapEntry::decode(&mut input)?;
+        let entry = if legacy_entries {
+            MapEntry::decode_legacy(&mut input)?
+        } else {
+            MapEntry::decode(&mut input)?
+        };
         if !geometry.supports(entry.address)
             || entry.lba >= geometry.logical_sectors
             || entry.logical_version == 0

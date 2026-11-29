@@ -34,7 +34,9 @@ The 36-byte file header has `FRLOG1\0\0`, the device identity,
   body. The header checksum covers the preceding 20 bytes of the frame.
 - The event body starts with a one-byte kind, followed by the payload
   below. A page address is `block:u32, page:u32, epoch:u64`. A mapping
-  receipt is `lba:u64`, address, `logical_version:u64, program_id:u64`.
+  receipt is `lba:u64`, address, `logical_version:u64, program_id:u64,
+  class:u8`. Class 0 is hot and class 1 is cold; it records the sector's
+  last host-assigned temperature and is preserved by relocation.
 - A 12-byte footer contains `FRJE` and the same LSN.
 
 | Kind | Payload in order |
@@ -81,3 +83,13 @@ checkpoint, syncs the containing directory, then replaces the journal
 with a new file based at the checkpoint LSN. A crash between the two
 replacements leaves a newer valid checkpoint and its covered journal
 prefix. Recovery verifies frame continuity and applies only the suffix.
+
+## Compatibility
+
+Mapping receipts originally carried 40 bytes with no class byte. Readers
+accept both layouts: a ProgramIntent payload of 47 or 63 bytes (without or
+with a prior address) and a checkpoint body whose mapping table matches
+`count * 40 + 88` trailing counter bytes are decoded as the original
+format and every legacy sector is treated as hot. Newly written receipts
+always include the one-byte class, so the on-disk layout otherwise keeps
+the same framing, magic values and checksums.

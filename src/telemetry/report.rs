@@ -168,6 +168,8 @@ pub struct DeviceReport {
     pub erased_blocks: u64,
     pub erase_retries: u64,
     pub pending_programs: usize,
+    pub live_hot_pages: usize,
+    pub live_cold_pages: usize,
 }
 
 impl DeviceReport {
@@ -194,6 +196,12 @@ impl DeviceReport {
             erased_blocks: counters.erase_count,
             erase_retries: counters.erase_retries,
             pending_programs: state.programs.len(),
+            live_hot_pages: state
+                .mapping
+                .live_count_by_class(crate::mapping::DataClass::Hot),
+            live_cold_pages: state
+                .mapping
+                .live_count_by_class(crate::mapping::DataClass::Cold),
         })
     }
 

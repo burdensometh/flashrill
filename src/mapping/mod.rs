@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::ops::Range;
 
 use crate::binary::{Decode, Encode};
@@ -6,12 +7,64 @@ use crate::{Error, Geometry, PageAddress, Result};
 
 pub const MAX_BATCH_SECTORS: usize = 65_536;
 
+/// Host-declared temperature of a logical sector.
+///
+/// Hot sectors are overwritten often and cold sectors are long lived. The
+/// class travels with the mapping entry, so overwrites can change it and
+/// relocation, reopening and physical erasure preserve the last assignment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+pub enum DataClass {
+    Hot,
+    Cold,
+}
+
+impl DataClass {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Hot => "hot",
+            Self::Cold => "cold",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "hot" => Ok(Self::Hot),
+            "cold" => Ok(Self::Cold),
+            other => Err(Error::Invalid(format!(
+                "unknown data class {other:?}; expected hot or cold"
+            ))),
+        }
+    }
+
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::Hot => 0,
+            Self::Cold => 1,
+        }
+    }
+
+    pub(crate) fn from_code(code: u8) -> Result<Self> {
+        match code {
+            0 => Ok(Self::Hot),
+            1 => Ok(Self::Cold),
+            _ => Err(Error::Corrupt(format!("unknown data class code {code}"))),
+        }
+    }
+}
+
+impl fmt::Display for DataClass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MapEntry {
     pub lba: u64,
     pub address: PageAddress,
     pub logical_version: u64,
     pub program_id: u64,
+    pub class: DataClass,
 }
 
 impl MapEntry {
@@ -20,14 +73,36 @@ impl MapEntry {
         self.address.encode(out);
         out.u64(self.logical_version);
         out.u64(self.program_id);
+        out.u8(self.class.code());
     }
 
+    /// Decodes a mapping receipt. Receipts written before classes existed
+    /// carry no trailing class byte; their sectors are treated as hot.
     pub(crate) fn decode(input: &mut Decode<'_>) -> Result<Self> {
+        Self::decode_inner(input, true)
+    }
+
+    /// `with_class=false` reads a legacy receipt without a class byte.
+    pub(crate) fn decode_legacy(input: &mut Decode<'_>) -> Result<Self> {
+        Self::decode_inner(input, false)
+    }
+
+    fn decode_inner(input: &mut Decode<'_>, with_class: bool) -> Result<Self> {
+        let lba = input.u64()?;
+        let address = PageAddress::decode(input)?;
+        let logical_version = input.u64()?;
+        let program_id = input.u64()?;
+        let class = if with_class {
+            DataClass::from_code(input.u8()?)?
+        } else {
+            DataClass::Hot
+        };
         Ok(Self {
-            lba: input.u64()?,
-            address: PageAddress::decode(input)?,
-            logical_version: input.u64()?,
-            program_id: input.u64()?,
+            lba,
+            address,
+            logical_version,
+            program_id,
+            class,
         })
     }
 }
@@ -68,6 +143,27 @@ impl Mapping {
 
     pub fn live_count(&self, block: u32) -> usize {
         self.locations.get(&block).map_or(0, BTreeMap::len)
+    }
+
+    /// The single temperature shared by every live page of a block.
+    /// Empty blocks belong to no pool and mixed blocks to neither pool.
+    pub fn block_class(&self, block: u32) -> Option<DataClass> {
+        let mut class = None;
+        for entry in self.live_pages(block) {
+            match class {
+                None => class = Some(entry.class),
+                Some(first) if first == entry.class => {}
+                Some(_) => return None,
+            }
+        }
+        class
+    }
+
+    pub fn live_count_by_class(&self, class: DataClass) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| entry.class == class)
+            .count()
     }
 
     pub fn resolve_span(&self, span: Range<u64>) -> impl Iterator<Item = MapEntry> + '_ {

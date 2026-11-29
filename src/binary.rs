@@ -134,4 +134,8 @@ impl<'a> Decode<'a> {
         }
         Ok(())
     }
+
+    pub fn remaining(&self) -> usize {
+        self.data.len() - self.offset
+    }
 }

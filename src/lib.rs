@@ -16,4 +16,5 @@ mod fsutil;
 pub use controller::Controller;
 pub use error::{Error, Result};
 pub use fault::{Boundary, Checkpoint, FileGates, MediaTransfer, NoFaults, TransferKind};
+pub use mapping::DataClass;
 pub use media::{FormatOptions, Geometry, PageAddress};

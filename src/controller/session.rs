@@ -2,7 +2,7 @@ use std::fs::File;
 
 use crate::allocator::Placement;
 use crate::journal::{Journal, Origin, Program, Record, State};
-use crate::mapping::MapEntry;
+use crate::mapping::{DataClass, MapEntry};
 use crate::media::{Image, PageTag};
 use crate::{Boundary, Checkpoint, Error, PageAddress, Result};
 
@@ -43,12 +43,15 @@ impl Session<'_> {
         ppa: PageAddress,
         data: &[u8],
         origin: Origin,
+        class: DataClass,
     ) -> Result<MapEntry> {
         let id = self.state.next_lsn()?;
         let old = self.state.mapping.entry(lba);
-        let logical_version = match (origin, old) {
-            (Origin::Host, _) => id,
-            (_, Some(entry)) => entry.logical_version,
+        let (logical_version, entry_class) = match (origin, old) {
+            // A host write republishes the sector with the caller's class.
+            (Origin::Host, _) => (id, class),
+            // Relocation preserves the version and the last assigned class.
+            (_, Some(entry)) => (entry.logical_version, entry.class),
             _ => {
                 return Err(Error::Corrupt(format!(
                     "missing predecessor of move on LBA {lba}"
@@ -61,6 +64,7 @@ impl Session<'_> {
             address: ppa,
             logical_version,
             program_id: id,
+            class: entry_class,
         };
         let pending = Program {
             incoming,

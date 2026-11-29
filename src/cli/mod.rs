@@ -16,10 +16,12 @@ Usage: flashrill [--root DIR] [--gates DIR] [--gate-timeout-ms N] COMMAND
 
   format CONFIG                Format a new device directory
   read START COUNT OUTPUT      Read sectors to a file or - for stdout
-  write START INPUT [COUNT]    Program sectors from a file or - for stdin
-  write-plan START COUNT       Estimate host capacity without reserving pages
+  write START INPUT [COUNT] [--hot|--cold]
+                               Program sectors with a temperature class
+  write-plan START COUNT [--hot|--cold]
+                               Estimate host capacity without reserving pages
   trim START COUNT             Discard a logical span
-  map [START COUNT]            Show addresses and versions of mapped sectors
+  map [START COUNT]            Show addresses, versions and classes of mapped sectors
   verify                       Verify all live mapped page identities and bytes
   audit                        Compare mapped and unmapped slots to durable receipts
   stats [--blocks]             Show capacity, wear, bad blocks and amplification
@@ -103,6 +105,18 @@ fn dispatch(
             let start = args.number("start LBA")?;
             let path = args.path("input")?;
             let count = args.maybe_number("sector count")?;
+            let mut class = flashrill::DataClass::Hot;
+            if let Some(option) = args.maybe_word()? {
+                class = match option.as_str() {
+                    "--hot" => flashrill::DataClass::Hot,
+                    "--cold" => flashrill::DataClass::Cold,
+                    other => {
+                        return Err(Error::Invalid(format!(
+                            "unknown write option {other:?}; expected --hot or --cold"
+                        )))
+                    }
+                };
+            }
             args.end()?;
             let geometry = controller.geometry()?;
             let sectors = geometry
@@ -112,19 +126,20 @@ fn dispatch(
             let receipt = match count {
                 Some(count) => {
                     let mut stream = input_stream(&path)?;
-                    controller.write_from(start, count, &mut stream)?
+                    controller.write_from_class(start, count, &mut stream, class)?
                 }
                 None => {
                     let bytes = read_input(&path, length.min(64 * 1024 * 1024))?;
-                    controller.write(start, &bytes)?
+                    controller.write_class(start, &bytes, class)?
                 }
             };
             report::line(
                 out,
                 format_args!(
-                    "write_lsn={} start={start} sectors={}",
+                    "write_lsn={} start={start} sectors={} class={}",
                     receipt.lsn,
-                    receipt.entries.len()
+                    receipt.entries.len(),
+                    class
                 ),
             )?;
             if let Some(maintenance) = receipt.foreground_gc {
@@ -148,8 +163,20 @@ fn dispatch(
         "write-plan" => {
             let start = args.number("start LBA")?;
             let count = args.number("sector count")?;
+            let mut class = flashrill::DataClass::Hot;
+            if let Some(option) = args.maybe_word()? {
+                class = match option.as_str() {
+                    "--hot" => flashrill::DataClass::Hot,
+                    "--cold" => flashrill::DataClass::Cold,
+                    other => {
+                        return Err(Error::Invalid(format!(
+                            "unknown write-plan option {other:?}; expected --hot or --cold"
+                        )))
+                    }
+                };
+            }
             args.end()?;
-            report::admission(out, &controller.plan_write(start, count)?)?;
+            report::admission(out, &controller.plan_write_class(start, count, class)?)?;
         }
         "map" => {
             let span = match args.maybe_number("start LBA")? {

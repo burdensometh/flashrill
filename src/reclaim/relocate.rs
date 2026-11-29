@@ -1,6 +1,7 @@
 use crate::allocator::{Placement, Pool};
 use crate::controller::Session;
 use crate::journal::{Health, Origin, Record};
+use crate::mapping::DataClass;
 use crate::{Controller, Error, PageAddress, Result};
 
 use super::{MaintenancePlan, PlanKind};
@@ -11,6 +12,7 @@ pub struct MoveReceipt {
     pub previous: PageAddress,
     pub current: PageAddress,
     pub version: u64,
+    pub class: DataClass,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -112,7 +114,13 @@ impl Session<'_> {
         let mut replacements = Vec::with_capacity(entries.len());
         for (entry, target) in entries.into_iter().zip(targets) {
             let (_, data) = self.read_entry(entry)?;
-            let new = self.program(entry.lba, target, &data, origin)?;
+            let new = self.program(entry.lba, target, &data, origin, entry.class)?;
+            if new.class != entry.class {
+                return Err(Error::Corrupt(format!(
+                    "relocation changed the class of LBA {}",
+                    entry.lba
+                )));
+            }
             let (_, verified) = self.read_entry(new)?;
             if verified != data {
                 return Err(Error::BadPage {
@@ -126,6 +134,7 @@ impl Session<'_> {
                 previous: entry.address,
                 current: target,
                 version: entry.logical_version,
+                class: entry.class,
             });
             replacements.push(new);
         }

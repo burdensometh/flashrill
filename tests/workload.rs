@@ -38,3 +38,36 @@ fn invalid_later_trace_stops_before_an_earlier_write() {
     );
     assert_eq!(controller.inspect_prefix().unwrap().last_lsn, 0);
 }
+
+#[test]
+fn trace_write_accepts_optional_temperature_and_rejects_garbage() {
+    use flashrill::DataClass;
+    let hot = Workload::parse("write 0 2 7 hot\nwrite 2 1 9 cold").unwrap();
+    assert!(format!("{hot:?}").contains("Hot"));
+    let cold = Workload::parse("write 4 1 3 cold").unwrap();
+    assert!(format!("{cold:?}").contains("Cold"));
+    // Default (no token) stays hot so legacy traces keep their meaning.
+    let legacy = Workload::parse("write 6 1 5").unwrap();
+    assert!(format!("{legacy:?}").contains("Hot"));
+    let bad = Workload::parse("write 0 1 1 warm");
+    assert!(matches!(bad, Err(Error::Invalid(message)) if message.contains("line 1")));
+    let _ = DataClass::Hot;
+}
+
+#[test]
+fn classed_trace_preserves_temperatures_through_reopen_and_gc() {
+    let work = Workspace::new();
+    let controller = work.format();
+    let trace = Workload::parse(
+        "write 0 4 11 cold\nwrite 4 4 22 hot\nwrite 8 4 33 cold\ngc\ncheckpoint\nreopen\nread 0 12\n",
+    )
+    .unwrap();
+    trace.run(&controller).unwrap();
+    let mapped = controller.map(0, 12).unwrap();
+    let classes: Vec<_> = mapped.iter().map(|entry| entry.class).collect();
+    use flashrill::DataClass::{Cold, Hot};
+    assert_eq!(
+        classes,
+        vec![Cold, Cold, Cold, Cold, Hot, Hot, Hot, Hot, Cold, Cold, Cold, Cold]
+    );
+}

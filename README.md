@@ -39,6 +39,13 @@ the command.
   transient local staging. Every supplied sector is programmed at a new
   physical location. A single durable mapping record publishes the entire
   range. The receipt contains its LSN and each new address and version.
+  A write may declare each sector hot (the default) or cold with
+  `--hot`/`--cold` (library: `write_class` / `write_from_class`). An
+  overwrite replaces the sector's class; reopening, checkpoint recovery
+  and GC or wear relocation all preserve the last assignment. Hot and
+  cold pages settle onto separate blocks, so reclaiming churn blocks does
+  not repeatedly move long-lived cold data. Per-pool host quotas and
+  target space are reported by `write-plan` and `stats`.
 - A read pins the current committed mapping under the device's shared
   lock. Requests specify a start and count, so the end is exclusive.
   Unmapped sectors read as zeros. A stored all-zero or all-FF sector is
@@ -56,7 +63,9 @@ the command.
   On space pressure a host write can try one productive GC step. If the
   remaining budget cannot accommodate the full range, it rejects the write.
   `write-plan` explains available and protected pages for an identified
-  journal prefix. It acquires no reservation.
+  journal prefix. It acquires no reservation. A reclaim step may program
+  into the protected reserve temporarily, but the source-block erase that
+  completes the step restores those pages before the operation returns.
   Run `gc` to request more maintenance. A successful step reports how
   many pages it actually moved, which block it erased and the net space.
 - Static leveling selects a sealed live block with sufficiently low wear,
@@ -108,8 +117,10 @@ checkpoint-plus-tail reopen and wear accounting.
 device reserved for the run. It checks every read and the final touched
 extent against an independent logical model, then compares the physical
 program, trim and erase totals with the operation receipts. Use
-`config/sparse.trace` and `config/churn.trace` as examples. A trace supports
-`write START COUNT SEED`, `read START COUNT`, `trim START COUNT`, `gc`,
+`config/sparse.trace`, `config/churn.trace` and `config/mixed.trace` as
+examples. A trace supports
+`write START COUNT SEED [hot|cold]` (the default is hot),
+`read START COUNT`, `trim START COUNT`, `gc`,
 `wear`, `retire BLOCK`, `checkpoint` and `reopen`.
 
 Create `BOUNDARY.arm` in a gate directory. When a command with `--gates`

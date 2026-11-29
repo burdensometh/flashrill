@@ -181,6 +181,8 @@ impl State {
             (_, Some(current)) => {
                 current.logical_version == item.logical_version
                     && current.address.block != item.address.block
+                    // Relocation must preserve the last assigned temperature.
+                    && current.class == item.class
             }
             (_, None) => false,
         };
