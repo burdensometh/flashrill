@@ -71,6 +71,13 @@ the command.
   live mapping against the media. `audit` also examines physically stopped,
   stale or abandoned slots. `trace` shows receipts in the current journal
   segment, and `checkpoint` persists a validated state before compacting it.
+- A checkpoint also writes a `free-index.v1` sidecar describing every slot.
+  After reopening, allocation reads only blocks whose erase epoch changed or
+  that carry unresolved or post-checkpoint programs; unchanged blocks are
+  served from the index, so the first write on a mostly unchanged image
+  avoids a whole-device media scan. Devices without the sidecar fall back to
+  a full scan, and a missing, stale or corrupt index is never trusted for an
+  unconfirmed page. Write receipts and `stats` report the scan separately.
 
 Ordinary command success exits 0. File I/O errors exit 1, invalid inputs 2,
 corrupt durable metadata 3, insufficient space 4, bad data pages 5 and

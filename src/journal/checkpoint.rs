@@ -2,6 +2,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use crate::allocator::Inventory;
 use crate::binary::{crc32c, Decode, Encode};
 use crate::fsutil::Draft;
 use crate::mapping::MapEntry;
@@ -14,7 +15,12 @@ const MAGIC: &[u8; 8] = b"FRCKPT1\0";
 const MIN_BYTES: usize = 40;
 const MAX_BYTES: usize = 96 * 1024 * 1024;
 
-pub(crate) fn save_checkpoint(path: &Path, identity: [u8; 16], state: &State) -> Result<Draft> {
+pub(crate) fn save_checkpoint(
+    path: &Path,
+    identity: [u8; 16],
+    state: &State,
+    inventory: &Inventory,
+) -> Result<Draft> {
     if !state.programs.is_empty()
         || state
             .blocks
@@ -23,6 +29,11 @@ pub(crate) fn save_checkpoint(path: &Path, identity: [u8; 16], state: &State) ->
     {
         return Err(Error::Invalid(
             "checkpoint requires reconciled programs and erases".into(),
+        ));
+    }
+    if !inventory.complete {
+        return Err(Error::Corrupt(
+            "checkpoint requires a complete media scan".into(),
         ));
     }
     let mut body = Encode::default();
@@ -89,6 +100,7 @@ pub(crate) fn load_checkpoint(
 
     let mut state = State::blank(geometry, &Default::default());
     state.last_lsn = input.u64()?;
+    state.loaded_checkpoint_lsn = Some(state.last_lsn);
     if input.count(geometry.blocks as usize, 17)? != geometry.blocks as usize {
         return Err(input.invalid("incorrect block count"));
     }

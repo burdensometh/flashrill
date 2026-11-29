@@ -122,9 +122,12 @@ fn dispatch(
             report::line(
                 out,
                 format_args!(
-                    "write_lsn={} start={start} sectors={}",
+                    "write_lsn={} start={start} sectors={} scan_slots={} scan_reads={} scan_bytes={}",
                     receipt.lsn,
-                    receipt.entries.len()
+                    receipt.entries.len(),
+                    receipt.scanned_slots,
+                    receipt.scan.read_calls,
+                    receipt.scan.read_bytes,
                 ),
             )?;
             if let Some(maintenance) = receipt.foreground_gc {

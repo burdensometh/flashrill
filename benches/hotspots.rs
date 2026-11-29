@@ -95,12 +95,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             checkpoint
         },
     );
+    // Reopen after a checkpoint plus a short tail, then issue the first write.
+    // Only blocks changed after the checkpoint are verified from the media;
+    // everything else is served from the checkpoint free index.
+    let reopened = Controller::open(controller.root())?;
+    let reopen_io = reopened.reopen_activity()?;
+    let first_write = reopened.write(120, &[0x7a; 512])?;
+    println!(
+        "checkpoint_tail_reopen_media_calls={} reopen_media_bytes={} first_write_scan_slots={} first_write_scan_calls={} first_write_scan_bytes={} device_slots={}",
+        reopen_io.read_calls,
+        reopen_io.read_bytes,
+        first_write.scanned_slots,
+        first_write.scan.read_calls,
+        first_write.scan.read_bytes,
+        geometry.slot_count(),
+    );
+    assert!(
+        (first_write.scanned_slots as f64) < (geometry.slot_count() as f64) * 0.25,
+        "first write must not scan the whole device"
+    );
     let original = controller.statistics()?;
     println!(
-        "inventory_slots={} inventory_media_calls={} inventory_media_bytes={}",
+        "inventory_slots={} inventory_media_calls={} inventory_media_bytes={} inventory_complete={}",
         original.inventory.scanned_slots,
         original.inventory.scan_io.read_calls,
-        original.inventory.scan_io.read_bytes
+        original.inventory.scan_io.read_bytes,
+        original.inventory.complete,
     );
     measure(
         "wear-report",

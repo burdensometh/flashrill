@@ -1,10 +1,11 @@
 # FlashRill v1 disk format
 
 A device directory has `image.bin`, `journal.v1`, `checkpoint.v1` and
-`device.lock`. Locking is advisory among FlashRill processes. The files
-of an open device belong to that device. Run experiments on offline
-copies. All integers are unsigned and little-endian. A checksum means
-CRC32C. Binary examples under `samples/v1` use the real writer and reader.
+`device.lock`, plus an optional `free-index.v1`. Locking is advisory among
+FlashRill processes. The files of an open device belong to that device. Run
+experiments on offline copies. All integers are unsigned and little-endian.
+A checksum means CRC32C. Binary examples under `samples/v1` use the real
+writer and reader.
 
 ## Image
 
@@ -81,3 +82,27 @@ checkpoint, syncs the containing directory, then replaces the journal
 with a new file based at the checkpoint LSN. A crash between the two
 replacements leaves a newer valid checkpoint and its covered journal
 prefix. Recovery verifies frame continuity and applies only the suffix.
+
+## Free index
+
+The optional `free-index.v1` sidecar lets a reopened device allocate free
+pages without scanning the whole image. Its absence is ordinary: devices
+whose checkpoint predates the feature simply scan every block. The file has
+eight-byte magic `FRFREE1\0`, the device identity, a `body_bytes:u32`, body
+and a CRC32C over all preceding bytes.
+
+The body stores `checkpoint_lsn:u64`, `blocks:u32`, `pages_per_block:u32`,
+one `epoch:u64` per block in physical order, then one slot-class byte per
+physical slot in block/page order. Slot classes are 0 erased, 1 programmed
+and 2 torn. The index is captured from a complete media scan only after all
+programs and erases are reconciled, and is installed atomically next to the
+checkpoint it describes.
+
+On open, an index that is missing, fails its CRC or identity checks, matches
+different geometry, or is newer than the checkpoint is discarded in favor of
+a full scan. An older index is still usable block by block. A block is served
+from the index only while its live erase epoch equals the captured epoch and
+neither an unresolved program or erase nor a replayed post-checkpoint program
+touched it; every other block is read from the media first, so an unconfirmed
+page is never treated as free. Within one process, media reads are cached per
+block and epoch; an erase invalidates the cached entry.

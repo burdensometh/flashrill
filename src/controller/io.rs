@@ -53,6 +53,10 @@ pub struct WriteReceipt {
     pub lsn: u64,
     pub entries: Vec<MapEntry>,
     pub foreground_gc: Option<MaintenanceReport>,
+    /// Physical slot reads spent finding free pages for this write, excluding
+    /// page payloads and reopen-time metadata reads.
+    pub scan: IoActivity,
+    pub scanned_slots: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -220,16 +224,23 @@ fn write_sectors(
             lsn: session.state.last_lsn,
             entries: Vec::new(),
             foreground_gc: None,
+            scan: IoActivity::default(),
+            scanned_slots: 0,
         });
     }
     session.reconcile()?;
     let count = (span.end - span.start) as usize;
+    let scan_start = session.image.activity();
     let mut placement = session.placement()?;
     let mut foreground_gc = None;
     if let Some(plan) = session.host_gc_plan(&placement, count) {
         foreground_gc = Some(session.execute_gc(&placement, plan)?);
         placement = session.placement()?;
     }
+    let scan = session.image.activity().since(scan_start);
+    // Only blocks actually re-read from the media count; blocks served from
+    // the checkpoint free index add nothing here.
+    let scanned_slots = session.media.media_slots_read();
     let targets = placement.reserve(count, Pool::Host)?;
     let mut entries = Vec::with_capacity(count);
     let mut sector = vec![0; session.state.geometry.sector_bytes as usize];
@@ -244,6 +255,8 @@ fn write_sectors(
         lsn,
         entries,
         foreground_gc,
+        scan,
+        scanned_slots,
     })
 }
 

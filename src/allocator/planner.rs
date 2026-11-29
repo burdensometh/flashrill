@@ -1,11 +1,11 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
-use crate::journal::{Health, State};
+use crate::journal::{FreeIndex, Health, State};
 use crate::media::Image;
 use crate::{Error, PageAddress, Result};
 
-use super::Inventory;
+use super::{Inventory, MediaDirectory};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Pool {
@@ -27,8 +27,27 @@ pub(crate) struct Placement {
 }
 
 impl Placement {
-    pub fn reconcile(image: &Image, state: &State) -> Result<Self> {
-        let (inventory, slots) = Inventory::scan(image, state)?;
+    /// Builds placement information from a checkpoint free index where it is
+    /// still authoritative, touching the media only for changed or unresolved
+    /// blocks.
+    pub fn open(
+        image: &Image,
+        state: &State,
+        index: Option<&FreeIndex>,
+        directory: &mut MediaDirectory,
+    ) -> Result<Self> {
+        let (inventory, slots) = Inventory::build(image, state, index, directory)?;
+        Self::assemble(inventory, slots)
+    }
+
+    /// Forces a complete media scan, independent of any free index. The result
+    /// is also the authoritative input when publishing a new free index.
+    pub fn scan_all(image: &Image, state: &State) -> Result<(Self, Vec<Vec<crate::media::Slot>>)> {
+        let (inventory, slots, media) = Inventory::scan_all(image, state)?;
+        Ok((Self::assemble(inventory, slots)?, media))
+    }
+
+    fn assemble(inventory: Inventory, slots: Vec<Vec<u32>>) -> Result<Self> {
         let mut free_by_wear: BTreeMap<u64, usize> = BTreeMap::new();
         for block in &inventory.blocks {
             if block.placeable() != 0 {

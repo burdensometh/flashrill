@@ -58,6 +58,13 @@ pub(crate) struct State {
     pub programs: BTreeMap<u64, PendingProgram>,
     prepared_slots: BTreeSet<(u32, u32)>,
     pub counters: Counters,
+    /// Blocks touched by any program intent replayed after the loaded
+    /// checkpoint. The set survives overwrites, so a block whose post-checkpoint
+    /// pages later went stale is still re-verified rather than trusted from the
+    /// checkpoint free index.
+    pub post_checkpoint_program_blocks: BTreeSet<u32>,
+    /// LSN of the checkpoint this state was loaded from, if known.
+    pub loaded_checkpoint_lsn: Option<u64>,
 }
 
 impl State {
@@ -75,6 +82,8 @@ impl State {
             programs: BTreeMap::new(),
             prepared_slots: BTreeSet::new(),
             counters: Counters::default(),
+            post_checkpoint_program_blocks: BTreeSet::new(),
+            loaded_checkpoint_lsn: None,
         }
     }
 
@@ -162,6 +171,12 @@ impl State {
             )));
         }
         self.verify_previous(program)?;
+        if self
+            .loaded_checkpoint_lsn
+            .is_some_and(|checkpoint| lsn > checkpoint)
+        {
+            self.post_checkpoint_program_blocks.insert(address.block);
+        }
         self.programs.insert(
             lsn,
             PendingProgram {
@@ -308,5 +323,23 @@ impl State {
             page,
             epoch: self.blocks[block as usize].epoch,
         }
+    }
+
+    /// Blocks whose slots may have changed after the free index checkpoint.
+    ///
+    /// A block is included when its erase epoch advanced past the epoch the
+    /// index captured, or when any program intent after that checkpoint touched
+    /// it — including programs whose pages have since been overwritten and no
+    /// longer appear in the live mapping. The allocator verifies every such
+    /// block against the media instead of trusting the possibly stale index row.
+    pub fn blocks_diverged_from_index(&self, index: &super::FreeIndex) -> BTreeSet<u32> {
+        let mut diverged = BTreeSet::new();
+        for (block, state) in self.blocks.iter().enumerate() {
+            if state.epoch != index.epochs[block] {
+                diverged.insert(block as u32);
+            }
+        }
+        diverged.extend(self.post_checkpoint_program_blocks.iter().copied());
+        diverged
     }
 }

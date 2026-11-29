@@ -1,9 +1,9 @@
 use std::fs::File;
 
-use crate::allocator::Placement;
-use crate::journal::{Journal, Origin, Program, Record, State};
+use crate::allocator::{MediaDirectory, Placement};
+use crate::journal::{FreeIndex, Journal, Origin, Program, Record, State};
 use crate::mapping::MapEntry;
-use crate::media::{Image, PageTag};
+use crate::media::{Image, IoActivity, PageTag};
 use crate::{Boundary, Checkpoint, Error, PageAddress, Result};
 
 pub(crate) struct Session<'a> {
@@ -12,6 +12,14 @@ pub(crate) struct Session<'a> {
     pub journal: Journal,
     pub fault: &'a dyn Checkpoint,
     pub _lock: File,
+    /// Checkpoint free index loaded with the session, or `None` for devices
+    /// whose checkpoint predates the feature or whose index could not be
+    /// trusted. Absence forces a complete media scan.
+    pub free_index: Option<FreeIndex>,
+    pub media: MediaDirectory,
+    /// Media activity already spent opening the image header before any
+    /// allocation scan; lets reopen cost be reported separately.
+    pub open_activity: IoActivity,
 }
 
 impl Session<'_> {
@@ -19,8 +27,13 @@ impl Session<'_> {
         self.journal.append(&mut self.state, record, self.fault)
     }
 
-    pub fn placement(&self) -> Result<Placement> {
-        Placement::reconcile(&self.image, &self.state)
+    pub fn placement(&mut self) -> Result<Placement> {
+        Placement::open(
+            &self.image,
+            &self.state,
+            self.free_index.as_ref(),
+            &mut self.media,
+        )
     }
 
     pub fn read_entry(&self, entry: MapEntry) -> Result<(PageTag, Vec<u8>)> {
@@ -71,6 +84,10 @@ impl Session<'_> {
         self.append(Record::Program(pending))?;
         self.image.program(ppa, tag, data, self.fault)?;
         self.append(Record::ProgramDone { id })?;
+        // The slot is no longer erased. Invalidate any cached classification
+        // of this block so a later placement in the same operation re-reads it
+        // instead of handing the just-consumed slot out again.
+        self.media.note_block(ppa.block);
         Ok(incoming)
     }
 

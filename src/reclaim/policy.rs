@@ -85,19 +85,19 @@ pub struct MaintenanceAnalysis {
 
 impl Controller {
     pub fn plan_gc(&self) -> Result<Option<MaintenancePlan>> {
-        let session = self.load(false, 0)?;
+        let mut session = self.load(false, 0)?;
         let slots = session.placement()?;
         Ok(session.choose_gc(&slots, false))
     }
 
     pub fn plan_wear(&self) -> Result<Option<MaintenancePlan>> {
-        let session = self.load(false, 0)?;
+        let mut session = self.load(false, 0)?;
         let slots = session.placement()?;
         Ok(session.choose_wear(&slots))
     }
 
     pub fn analyze_maintenance(&self, kind: PlanKind) -> Result<MaintenanceAnalysis> {
-        let session = self.load(false, 0)?;
+        let mut session = self.load(false, 0)?;
         let slots = session.placement()?;
         let chosen = match kind {
             PlanKind::GarbageCollect => session.choose_gc(&slots, false),

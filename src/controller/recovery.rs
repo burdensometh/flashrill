@@ -98,6 +98,9 @@ impl Session<'_> {
 
     pub fn reconcile(&mut self) -> Result<()> {
         self.journal.normalize_tail()?;
+        // Any block touched by an unresolved program or erase is verified
+        // against the media before its slots can be allocated.
+        self.media.note_reconciliation(&self.state);
         for ready in self.pending_recovery()? {
             let id = ready.id;
             match ready.action {

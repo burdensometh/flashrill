@@ -87,11 +87,16 @@ pub(super) fn stats(out: &mut dyn Write, item: &DeviceReport, blocks: bool) -> R
         ),
     )?;
     journal(out, &item.journal)?;
+    let inventory_source = if inventory.complete {
+        "media-scan"
+    } else {
+        "free-index"
+    };
     line(out, format_args!(
-        "live={} stale={} torn={} reserve={} ready={} host_available={} scanned={} retired={} erasing={} pending_programs={} held_erased={} scan_reads={} scan_bytes={}",
+        "live={} stale={} torn={} reserve={} ready={} host_available={} scanned={} retired={} erasing={} pending_programs={} held_erased={} scan_reads={} scan_bytes={} inventory_source={}",
         inventory.live, inventory.stale, inventory.torn, inventory.reserve_pages, inventory.ready_pages,
         inventory.host_pages, inventory.scanned_slots, item.wear.retired, item.wear.erasing, item.pending_programs,
-        inventory.held_erased, inventory.scan_io.read_calls, inventory.scan_io.read_bytes,
+        inventory.held_erased, inventory.scan_io.read_calls, inventory.scan_io.read_bytes, inventory_source,
     ))?;
     let amplification = item
         .write_amplification()
