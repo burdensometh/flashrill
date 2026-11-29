@@ -31,6 +31,36 @@ uses 4 KiB sectors. `FLASHRILL_ROOT` supplies an alternative default to
 `var/flashrill`. Options `--root`, `--gates` and `--gate-timeout-ms` go before
 the command.
 
+## Growing an existing device
+
+All blocks of a v1 image have the same page count. `expand FILE` appends
+erase blocks from a plan while keeping every original block in place. A plan
+names new page counts per block, and optionally raises the logical extent and
+reserve:
+
+```bash
+printf 'add_pages = 32, 16, 8\nlogical_sectors = 512\n' > /tmp/grow.conf
+"$fr" --root var/device expand /tmp/grow.conf
+"$fr" --root var/device layout
+"$fr" --root var/device stats --blocks
+```
+
+`add_pages` takes one count per new block, so appended blocks may differ
+from the original geometry and from each other. `add_block = N` adds a single
+block, `blocks = N` with `pages_per_block = P` adds a uniform run, and
+`factory_bad` names absolute new block numbers. `layout.v2` commits the
+per-block extents. Writing, scanning and erasing use each block's own
+boundary, so an erase never reaches into a neighbouring block.
+
+An existing v1 directory without `layout.v2` opens through the original
+uniform geometry and keeps its sector bytes, logical versions, bad reasons
+and wear counts. Each successful `expand` appends its blocks; retrying an
+interrupted call resumes the same switch. Expansion copies the original bytes untouched, extends the
+image, and atomically installs the descriptor. If the switch is interrupted,
+the next writable open (including `recover`) finishes the same layout; a
+read-only open never mixes two layouts. After completion the device keeps
+accepting host writes, reclamation and checkpoints.
+
 ## Host I/O and lifecycle
 
 - Write an integral number of sectors beginning at an LBA. Omitting the
@@ -127,6 +157,8 @@ an arm. Gate timeout defaults to 30 seconds. Rust code can inject a
 | `before-source-erase` | Relocated mapping is durable, before an erase intent |
 | `during-erase` / `after-erase-sync` | Mid-erase, or after physical sync before completion record |
 | `before-checkpoint-install` / `after-checkpoint-install` | Synced replacement around installation, before compacting the covered prefix |
+| `before-image-extend` / `after-image-extend` | Around appending erased slots during an expansion |
+| `before-layout-install` / `after-layout-install` | Around atomically replacing the layout descriptor |
 
 See [FORMAT.md](FORMAT.md) and [samples](samples/README.md) for persistent
 contracts and actual v1 devices. Main responsibilities are in `src/media`,

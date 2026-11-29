@@ -6,7 +6,7 @@ of an open device belong to that device. Run experiments on offline
 copies. All integers are unsigned and little-endian. A checksum means
 CRC32C. Binary examples under `samples/v1` use the real writer and reader.
 
-## Image
+## Image and layout
 
 The image starts with a 128-byte header. Bytes 0–7 are `FRIMAGE1`, followed
 by a 16-byte device identity, fixed geometry and zero padding to byte 124.
@@ -22,6 +22,32 @@ contains `FRPAGE1\0`, `lba:u64`, `logical_version:u64`, `erase_epoch:u64`,
 `program_id:u64`, payload CRC32C and CRC32C of the preceding header bytes.
 Using a slot again requires a full block erase at the next epoch. Torn
 nonempty slots remain consumed until erase.
+
+That uniform arrangement describes every v1 device and remains the default.
+A device that expands gains `layout.v2` next to the image:
+
+- Eight-byte magic `FRLAY2\0\0`, the device identity, then
+  `base_blocks:u32, base_pages:u32, sector_bytes:u32, logical_sectors:u64,
+  reserve_pages:u32, erase_limit:u64, wear_gap:u64`, a `count:u32` and one
+  `pages_per_block:u32, factory_flag:u8` row per block in physical order,
+  followed by a CRC32C over everything before it.
+- `base_blocks` and `base_pages` repeat the header geometry. The first
+  `base_blocks` rows must keep that page count; appended rows may differ.
+- Slot offsets follow the rows in order. Block `b` starts at
+  `128 + sum(pages_of_blocks_before_b) * slot_bytes`, so original offsets are
+  unchanged by expansion. The erase length is that block's own page count
+  times `slot_bytes`.
+- The effective `blocks` is the row count and the effective `pages_per_block`
+  is the largest row. `logical_sectors` and `reserve_pages` may grow.
+- A device without this file uses the uniform header geometry. The file is
+  written to `layout.v2.next` and synced before new slots are appended, then
+  renamed over `layout.v2` and the directory synced. While `layout.v2.next`
+  exists, the image length may lie anywhere from the committed size to the
+  pending size; writable open finishes the extension and installs the
+  descriptor. Read-only open uses the committed descriptor only.
+- A checkpoint written before an expansion may hold fewer block rows than the
+  layout. Missing appended blocks start ready at epoch zero; factory flags in
+  the descriptor apply to them.
 
 ## Journal
 

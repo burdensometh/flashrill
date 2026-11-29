@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::mapping::{checked_span, MapEntry, Mapping, MAX_BATCH_SECTORS};
+use crate::media::{Layout, PageAddress};
 use crate::telemetry::Counters;
-use crate::{Error, Geometry, PageAddress, Result};
+use crate::{Error, Geometry, Result};
 
 use super::{BadReason, Origin, Program, Record};
 
@@ -51,7 +52,7 @@ pub(crate) struct PendingProgram {
 
 #[derive(Clone, Debug)]
 pub(crate) struct State {
-    pub geometry: Geometry,
+    pub layout: Layout,
     pub last_lsn: u64,
     pub mapping: Mapping,
     pub blocks: Vec<BlockState>,
@@ -61,14 +62,14 @@ pub(crate) struct State {
 }
 
 impl State {
-    pub fn blank(geometry: Geometry, bad: &BTreeSet<u32>) -> Self {
-        let mut blocks = vec![BlockState::default(); geometry.blocks as usize];
-        for &block in bad {
+    pub fn blank(layout: Layout) -> Self {
+        let mut blocks = vec![BlockState::default(); layout.blocks as usize];
+        for &block in layout.factory_bad() {
             blocks[block as usize].health = Health::Retired(BadReason::Factory);
             blocks[block as usize].bad_lsn = Some(0);
         }
         Self {
-            geometry,
+            layout,
             last_lsn: 0,
             mapping: Mapping::default(),
             blocks,
@@ -76,6 +77,49 @@ impl State {
             prepared_slots: BTreeSet::new(),
             counters: Counters::default(),
         }
+    }
+
+    pub fn geometry(&self) -> Geometry {
+        self.layout.geometry()
+    }
+
+    /// Grows the block table after the layout descriptor has been installed.
+    /// Existing block state, including wear and bad reasons, is preserved.
+    pub fn adopt_layout(&mut self, layout: Layout) -> Result<()> {
+        if !self.layout.is_prefix_of(&layout) {
+            return Err(Error::Invalid(
+                "new layout does not extend the current layout".into(),
+            ));
+        }
+        if self
+            .blocks
+            .iter()
+            .enumerate()
+            .any(|(index, _)| layout.pages(index as u32).is_none())
+        {
+            return Err(Error::Invalid("new layout loses existing blocks".into()));
+        }
+        while self.blocks.len() < layout.blocks as usize {
+            self.blocks.push(BlockState::default());
+        }
+        for block in layout.factory_bad() {
+            let index = *block as usize;
+            if index >= self.blocks.len() {
+                continue;
+            }
+            if self.blocks[index].health == Health::Ready && self.blocks[index].erase_count == 0 {
+                self.blocks[index].health = Health::Retired(BadReason::Factory);
+                self.blocks[index].bad_lsn = Some(0);
+            }
+        }
+        self.layout = layout;
+        Ok(())
+    }
+
+    pub fn pages_per_block(&self, block: u32) -> Result<u32> {
+        self.layout
+            .pages(block)
+            .ok_or_else(|| Error::Corrupt(format!("block {block} outside layout")))
     }
 
     pub fn next_lsn(&self) -> Result<u64> {
@@ -105,7 +149,7 @@ impl State {
                 count,
                 removed,
             } => {
-                let span = checked_span(self.geometry, start, count)
+                let span = checked_span(self.geometry(), start, count)
                     .map_err(|e| Error::Corrupt(e.to_string()))?;
                 self.mapping.trim(span, removed)?;
                 self.counters.trim(u64::from(removed))?;
@@ -147,8 +191,8 @@ impl State {
         let item = program.incoming;
         let address = item.address;
         let block = self.block(address.block)?;
-        if !self.geometry.supports(address)
-            || item.lba >= self.geometry.logical_sectors
+        if !self.layout.supports(address)
+            || item.lba >= self.layout.logical_sectors
             || item.program_id != lsn
             || item.logical_version == 0
             || block.health != Health::Ready
@@ -256,7 +300,7 @@ impl State {
         self.mapping.apply_batch(&entries)?;
         if origin == Some(Origin::Host) {
             self.counters
-                .host(ids.len() as u64 * u64::from(self.geometry.sector_bytes))?;
+                .host(ids.len() as u64 * u64::from(self.layout.sector_bytes))?;
         } else {
             self.counters.move_pages(ids.len() as u64)?;
         }
@@ -293,7 +337,7 @@ impl State {
             .checked_add(1)
             .ok_or_else(|| Error::Corrupt("wear count exhausted".into()))?;
         block.epoch = block.erase_count;
-        if block.erase_count >= self.geometry.erase_limit {
+        if block.erase_count >= self.layout.erase_limit {
             block.health = Health::Retired(BadReason::Endurance);
             block.bad_lsn = Some(lsn);
         } else {

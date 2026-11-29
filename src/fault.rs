@@ -18,6 +18,10 @@ pub enum Boundary {
     AfterEraseSync,
     BeforeCheckpointInstall,
     AfterCheckpointInstall,
+    BeforeLayoutInstall,
+    AfterLayoutInstall,
+    BeforeImageExtend,
+    AfterImageExtend,
 }
 
 impl Boundary {
@@ -34,6 +38,10 @@ impl Boundary {
             Self::AfterEraseSync => "after-erase-sync",
             Self::BeforeCheckpointInstall => "before-checkpoint-install",
             Self::AfterCheckpointInstall => "after-checkpoint-install",
+            Self::BeforeLayoutInstall => "before-layout-install",
+            Self::AfterLayoutInstall => "after-layout-install",
+            Self::BeforeImageExtend => "before-image-extend",
+            Self::AfterImageExtend => "after-image-extend",
         }
     }
 }

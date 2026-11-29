@@ -5,8 +5,9 @@ use std::path::Path;
 use crate::binary::{crc32c, Decode, Encode};
 use crate::fsutil::Draft;
 use crate::mapping::MapEntry;
+use crate::media::Layout;
 use crate::telemetry::Counters;
-use crate::{Error, Geometry, Result};
+use crate::{Error, Result};
 
 use super::{BadReason, BlockState, Health, State};
 
@@ -61,11 +62,7 @@ pub(crate) fn save_checkpoint(path: &Path, identity: [u8; 16], state: &State) ->
     Ok(draft)
 }
 
-pub(crate) fn load_checkpoint(
-    path: &Path,
-    identity: [u8; 16],
-    geometry: Geometry,
-) -> Result<State> {
+pub(crate) fn load_checkpoint(path: &Path, identity: [u8; 16], layout: &Layout) -> Result<State> {
     let file = File::open(path).map_err(|e| Error::io("open checkpoint", path, e))?;
     let mut bytes = Vec::new();
     file.take(MAX_BYTES as u64 + 1)
@@ -87,20 +84,30 @@ pub(crate) fn load_checkpoint(
     let mut input = Decode::new(head.bytes(length)?, "checkpoint payload");
     head.finish()?;
 
-    let mut state = State::blank(geometry, &Default::default());
+    let mut state = State::blank(layout.clone());
     state.last_lsn = input.u64()?;
-    if input.count(geometry.blocks as usize, 17)? != geometry.blocks as usize {
+    let saved = input.count(layout.blocks as usize, 17)?;
+    if saved < layout.base_blocks() as usize || saved > layout.blocks as usize {
         return Err(input.invalid("incorrect block count"));
     }
-    for saved in &mut state.blocks {
-        *saved = block(&mut input, geometry, state.last_lsn)?;
+    for slot in &mut state.blocks[..saved] {
+        *slot = block(&mut input, layout, state.last_lsn)?;
     }
-    let count = input.count(geometry.logical_sectors as usize, 40)?;
+    // An expansion appends erased blocks after the checkpoint was written.
+    // They start ready at epoch zero; factory bad entries come from the
+    // layout descriptor that commits the expansion.
+    for (index, slot) in state.blocks.iter_mut().enumerate().skip(saved) {
+        if layout.factory_bad().contains(&(index as u32)) {
+            slot.health = Health::Retired(BadReason::Factory);
+            slot.bad_lsn = Some(0);
+        }
+    }
+    let count = input.count(layout.logical_sectors as usize, 40)?;
     let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
         let entry = MapEntry::decode(&mut input)?;
-        if !geometry.supports(entry.address)
-            || entry.lba >= geometry.logical_sectors
+        if !layout.supports(entry.address)
+            || entry.lba >= layout.logical_sectors
             || entry.logical_version == 0
             || entry.logical_version > entry.program_id
             || entry.program_id > state.last_lsn
@@ -114,12 +121,12 @@ pub(crate) fn load_checkpoint(
         entries.push(entry);
     }
     state.mapping.apply_batch(&entries)?;
-    state.counters = Counters::decode(&mut input, geometry, &state.blocks)?;
+    state.counters = Counters::decode(&mut input, layout.sector_bytes, &state.blocks)?;
     input.finish()?;
     Ok(state)
 }
 
-fn block(input: &mut Decode<'_>, geometry: Geometry, lsn: u64) -> Result<BlockState> {
+fn block(input: &mut Decode<'_>, layout: &Layout, lsn: u64) -> Result<BlockState> {
     let erases = input.u64()?;
     let health = match input.u8()? {
         0 => Health::Ready,
@@ -130,15 +137,15 @@ fn block(input: &mut Decode<'_>, geometry: Geometry, lsn: u64) -> Result<BlockSt
     };
     let bad = input.u64()?;
     let bad_lsn = match health {
-        Health::Ready if bad == 0 && erases < geometry.erase_limit => None,
+        Health::Ready if bad == 0 && erases < layout.erase_limit => None,
         Health::Retired(BadReason::Factory) if bad == 0 && erases == 0 => Some(0),
         Health::Retired(BadReason::Operator)
-            if bad > 0 && bad <= lsn && erases < geometry.erase_limit =>
+            if bad > 0 && bad <= lsn && erases < layout.erase_limit =>
         {
             Some(bad)
         }
         Health::Retired(BadReason::Endurance)
-            if bad > 0 && bad <= lsn && erases == geometry.erase_limit =>
+            if bad > 0 && bad <= lsn && erases == layout.erase_limit =>
         {
             Some(bad)
         }

@@ -198,7 +198,7 @@ impl Session<'_> {
                 PlanKind::Wear if source.live == 0 => CandidateReason::NoLiveData,
                 PlanKind::Wear if source.erased != 0 => CandidateReason::NotSealed,
                 PlanKind::Wear
-                    if ceiling.saturating_sub(decision.wear) < self.state.geometry.wear_gap =>
+                    if ceiling.saturating_sub(decision.wear) < self.state.layout.wear_gap =>
                 {
                     CandidateReason::WearGapTooSmall
                 }
@@ -209,7 +209,7 @@ impl Session<'_> {
             return (decision, None);
         }
         if kind == PlanKind::Wear {
-            decision.required_destination_wear = decision.wear + self.state.geometry.wear_gap;
+            decision.required_destination_wear = decision.wear + self.state.layout.wear_gap;
             decision.latest_version_bound = self
                 .state
                 .mapping
@@ -218,7 +218,7 @@ impl Session<'_> {
                 .map(|entry| entry.logical_version)
                 .max();
         }
-        let retire_after = source.state.erase_count + 1 >= self.state.geometry.erase_limit;
+        let retire_after = source.state.erase_count + 1 >= self.state.layout.erase_limit;
         let pool = Pool::Move {
             source: source.block,
             minimum_wear: decision.required_destination_wear,
@@ -233,7 +233,7 @@ impl Session<'_> {
         let returned = if retire_after {
             0
         } else {
-            self.state.geometry.pages_per_block
+            self.state.pages_per_block(source.block).unwrap_or_default()
         };
         let change = i64::from(returned) - source.erased as i64 - source.live as i64;
         decision.net_pages = Some(change);

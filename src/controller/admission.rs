@@ -44,7 +44,7 @@ impl Controller {
     /// Explains capacity at an identified committed prefix. It does not reserve space.
     pub fn plan_write(&self, start: u64, sectors: u64) -> Result<WritePlan> {
         let session = self.load(false, 0)?;
-        let span = write_span(session.state.geometry, start, sectors)?;
+        let span = write_span(&session.state.layout, start, sectors)?;
         let slots = session.placement()?;
         let requested = sectors as usize;
         let candidate = session.host_gc_plan(&slots, requested);

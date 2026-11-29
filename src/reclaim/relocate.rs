@@ -38,8 +38,7 @@ impl Controller {
         let Some(plan) = session.choose_wear(&slots) else {
             return Ok(None);
         };
-        let min_wear =
-            session.state.block(plan.block)?.erase_count + session.state.geometry.wear_gap;
+        let min_wear = session.state.block(plan.block)?.erase_count + session.state.layout.wear_gap;
         let pool = Pool::Move {
             source: plan.block,
             minimum_wear: min_wear,

@@ -59,11 +59,11 @@ impl Counters {
         Ok(())
     }
 
-    fn physical_bytes(&self, geometry: Geometry) -> Result<u64> {
+    fn physical_bytes(&self, sector_bytes: u32) -> Result<u64> {
         self.programmed
             .iter()
             .try_fold(0_u64, |acc, pages| acc.checked_add(*pages))
-            .and_then(|pages| pages.checked_mul(u64::from(geometry.sector_bytes)))
+            .and_then(|pages| pages.checked_mul(u64::from(sector_bytes)))
             .ok_or_else(|| Error::Corrupt("programmed byte count overflow".into()))
     }
 
@@ -87,7 +87,7 @@ impl Counters {
 
     pub fn decode(
         input: &mut Decode<'_>,
-        geometry: Geometry,
+        sector_bytes: u32,
         blocks: &[BlockState],
     ) -> Result<Self> {
         let result = Self {
@@ -103,8 +103,8 @@ impl Counters {
         let wear = blocks
             .iter()
             .try_fold(0_u64, |acc, block| acc.checked_add(block.erase_count));
-        let sector = u64::from(geometry.sector_bytes);
-        let physical_pages = result.physical_bytes(geometry)? / sector;
+        let sector = u64::from(sector_bytes);
+        let physical_pages = result.physical_bytes(sector_bytes)? / sector;
         if wear != Some(result.erase_count)
             || result.host_bytes % sector != 0
             || result.host_bytes / sector > result.programmed[0]
@@ -155,6 +155,7 @@ impl WearSummary {
 pub struct DeviceReport {
     pub identity: String,
     pub geometry: Geometry,
+    pub layout: crate::Layout,
     pub journal: JournalInfo,
     pub inventory: Inventory,
     pub wear: WearSummary,
@@ -180,12 +181,13 @@ impl DeviceReport {
         let counters = &state.counters;
         Ok(Self {
             identity: crate::fsutil::hex(&identity),
-            geometry: state.geometry,
+            geometry: state.geometry(),
+            layout: state.layout.clone(),
             journal,
             inventory,
             wear: WearSummary::from_blocks(&state.blocks),
             host_bytes: counters.host_bytes,
-            programmed_bytes: counters.physical_bytes(state.geometry)?,
+            programmed_bytes: counters.physical_bytes(state.layout.sector_bytes)?,
             program_origins: counters.programmed,
             moved_pages: counters.moved,
             completed_orphans: counters.orphans,

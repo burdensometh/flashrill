@@ -15,6 +15,8 @@ const HELP: &str = "FlashRill v1
 Usage: flashrill [--root DIR] [--gates DIR] [--gate-timeout-ms N] COMMAND
 
   format CONFIG                Format a new device directory
+  expand FILE                  Append mixed-page erase blocks from a plan
+  layout                       Show per-block page counts of the active layout
   read START COUNT OUTPUT      Read sectors to a file or - for stdout
   write START INPUT [COUNT]    Program sectors from a file or - for stdin
   write-plan START COUNT       Estimate host capacity without reserving pages
@@ -79,6 +81,16 @@ fn dispatch(
     }
     let controller = global.open()?;
     match command {
+        "expand" => {
+            let path = args.path("expansion plan")?;
+            args.end()?;
+            let layout = controller.expand(&flashrill::Expansion::read(path)?)?;
+            report::layout(out, &layout)?;
+        }
+        "layout" => {
+            args.end()?;
+            report::layout(out, &controller.layout()?)?;
+        }
         "read" => {
             let start = args.number("start LBA")?;
             let length = args.number("sector count")?;

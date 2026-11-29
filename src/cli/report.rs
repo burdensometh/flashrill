@@ -7,6 +7,7 @@ use flashrill::journal::JournalInfo;
 use flashrill::mapping::MapEntry;
 use flashrill::reclaim::{MaintenanceAnalysis, MaintenancePlan, MaintenanceReport};
 use flashrill::telemetry::{DeviceReport, WorkloadReport};
+use flashrill::Layout;
 use flashrill::Result;
 
 pub(super) fn line(out: &mut dyn Write, value: fmt::Arguments<'_>) -> Result<()> {
@@ -25,6 +26,26 @@ pub(super) fn journal(out: &mut dyn Write, info: &JournalInfo) -> Result<()> {
             info.tail_bytes
         ),
     )
+}
+
+pub(super) fn layout(out: &mut dyn Write, item: &Layout) -> Result<()> {
+    line(
+        out,
+        format_args!(
+            "layout_blocks={} base_blocks={} base_pages_per_block={} max_pages_per_block={} logical_sectors={} reserve_pages={} slot_count={}",
+            item.blocks,
+            item.base_blocks(),
+            item.base_pages_per_block(),
+            item.max_pages(),
+            item.logical_sectors,
+            item.reserve_pages,
+            item.slot_count(),
+        ),
+    )?;
+    for (block, pages) in item.block_pages().iter().enumerate() {
+        line(out, format_args!("block={block} pages_per_block={pages}"))?;
+    }
+    Ok(())
 }
 
 pub(super) fn mapping(out: &mut dyn Write, entries: &[MapEntry]) -> Result<()> {
@@ -131,9 +152,14 @@ pub(super) fn stats(out: &mut dyn Write, item: &DeviceReport, blocks: bool) -> R
     if blocks {
         for block in &inventory.blocks {
             line(out, format_args!(
-                "block={} epoch={} erase_count={} state={} retired_lsn={:?} live={} stale={} torn={} erased={} placeable={} role={} pending={}",
+                "block={} epoch={} erase_count={} state={} retired_lsn={:?} live={} stale={} torn={} erased={} placeable={} role={} pending={} pages={}",
                 block.block, block.state.epoch, block.state.erase_count, block.state.health, block.state.bad_lsn,
                 block.live, block.stale, block.torn, block.erased, block.placeable(), block.role(), block.pending,
+                inventory
+                    .pages_per_block
+                    .get(block.block as usize)
+                    .copied()
+                    .unwrap_or_default(),
             ))?;
         }
     }

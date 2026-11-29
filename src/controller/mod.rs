@@ -1,5 +1,6 @@
 mod admission;
 mod audit;
+mod expand;
 mod io;
 mod recovery;
 mod session;
@@ -90,7 +91,11 @@ impl Controller {
     }
 
     pub fn geometry(&self) -> Result<Geometry> {
-        Ok(self.load(false, 0)?.image.geometry)
+        Ok(self.load(false, 0)?.state.geometry())
+    }
+
+    pub fn layout(&self) -> Result<crate::Layout> {
+        Ok(self.load(false, 0)?.image.layout.clone())
     }
 
     pub fn recover(&self) -> Result<JournalInfo> {
@@ -145,7 +150,7 @@ impl Controller {
         };
         outcome.map_err(|e| Error::io("lock device", &lock_path, e))?;
 
-        let image = Image::open(self.root.join(IMAGE), writable)?;
+        let mut image = Image::open(self.root.join(IMAGE), writable)?;
         if self
             .identity
             .is_some_and(|identity| image.identity != identity)
@@ -154,8 +159,11 @@ impl Controller {
                 "device path now identifies different media; open a new handle".into(),
             ));
         }
+        if writable {
+            image.resume_expansion(self.fault.as_ref())?;
+        }
         let mut state =
-            journal::load_checkpoint(&self.root.join(CHECKPOINT), image.identity, image.geometry)?;
+            journal::load_checkpoint(&self.root.join(CHECKPOINT), image.identity, &image.layout)?;
         let journal = Journal::recover(
             &self.root.join(LOG),
             image.identity,
@@ -185,7 +193,8 @@ fn format_device(dir: &Path, options: FormatOptions, identity: [u8; 16]) -> Resu
         .sync_all()
         .map_err(|e| Error::io("sync device lock", &lock_path, e))?;
     Image::create(&dir.join(IMAGE), options.geometry, identity)?;
-    let state = State::blank(options.geometry, &options.factory_bad);
+    let layout = crate::Layout::from_geometry(options.geometry, &options.factory_bad)?;
+    let state = State::blank(layout);
     let checkpoint = dir.join(CHECKPOINT);
     journal::save_checkpoint(&checkpoint, identity, &state)?.publish(&checkpoint)?;
     Journal::create(&dir.join(LOG), identity)?;

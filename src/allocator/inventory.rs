@@ -44,6 +44,7 @@ impl BlockReport {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Inventory {
     pub blocks: Vec<BlockReport>,
+    pub pages_per_block: Vec<u32>,
     pub scanned_slots: usize,
     pub live: usize,
     pub stale: usize,
@@ -57,10 +58,11 @@ pub struct Inventory {
 
 impl Inventory {
     pub(crate) fn scan(image: &Image, state: &State) -> Result<(Self, Vec<Vec<u32>>)> {
-        let geometry = state.geometry;
+        let layout = &state.layout;
+        let geometry = layout.geometry();
         let before = image.activity();
-        let mut blocks = Vec::with_capacity(geometry.blocks as usize);
-        let mut free_slots = Vec::with_capacity(geometry.blocks as usize);
+        let mut blocks = Vec::with_capacity(layout.blocks as usize);
+        let mut free_slots = Vec::with_capacity(layout.blocks as usize);
         for (block, block_state) in state.blocks.iter().copied().enumerate() {
             let block = block as u32;
             let mut pending = state.pending_slots(block).peekable();
@@ -103,7 +105,8 @@ impl Inventory {
         let ready_pages = blocks.iter().map(BlockReport::placeable).sum::<usize>();
         let host_pages = ready_pages.saturating_sub(geometry.reserve_pages as usize);
         let inventory = Self {
-            scanned_slots: geometry.slot_count(),
+            pages_per_block: layout.block_pages().to_vec(),
+            scanned_slots: layout.slot_count(),
             live: blocks.iter().map(|block| block.live).sum(),
             stale: blocks.iter().map(|block| block.stale).sum(),
             torn: blocks.iter().map(|block| block.torn).sum(),

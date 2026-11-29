@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::binary::Checksum;
-use crate::mapping::{checked_span, MAX_BATCH_SECTORS};
+use crate::mapping::MAX_BATCH_SECTORS;
 use crate::reclaim::MaintenanceReport;
 use crate::{Controller, Error, Geometry, Result};
 
@@ -40,7 +40,7 @@ impl Action {
         }
     }
 
-    fn validate(self, geometry: Geometry) -> Result<()> {
+    fn validate(self, geometry: Geometry, layout: &crate::Layout) -> Result<()> {
         match self {
             Action::Write { start, sectors, .. } => {
                 if sectors > MAX_BATCH_SECTORS as u64 {
@@ -48,10 +48,10 @@ impl Action {
                         "workload write exceeds maximum batch".into(),
                     ));
                 }
-                checked_span(geometry, start, sectors)?;
+                layout.checked_span(start, sectors)?;
             }
             Action::Read { start, sectors } | Action::Trim { start, sectors } => {
-                checked_span(geometry, start, sectors)?;
+                layout.checked_span(start, sectors)?;
             }
             Action::Retire { block } if block >= geometry.blocks => {
                 return Err(Error::Invalid(format!(
@@ -154,9 +154,11 @@ impl Workload {
             ));
         }
         for step in &self.steps {
-            step.action.validate(first.geometry).map_err(|error| {
-                Error::Invalid(format!("workload line {}: {error}", step.source_line))
-            })?;
+            step.action
+                .validate(first.geometry, &first.layout)
+                .map_err(|error| {
+                    Error::Invalid(format!("workload line {}: {error}", step.source_line))
+                })?;
         }
         let mut reference = Reference::new(first.geometry);
         let mut device = controller.clone();
