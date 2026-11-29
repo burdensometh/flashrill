@@ -177,6 +177,13 @@ impl Controller {
         session.reconcile()?;
         Ok(session)
     }
+
+    /// Loads only the durable checkpoint, whose state ends exactly at the
+    /// checkpoint LSN, so callers can independently replay a journal suffix to
+    /// an arbitrary committed watermark.
+    pub(crate) fn checkpoint_state(&self, geometry: Geometry, identity: [u8; 16]) -> Result<State> {
+        journal::load_checkpoint(&self.root.join(CHECKPOINT), identity, geometry)
+    }
 }
 
 fn format_device(dir: &Path, options: FormatOptions, identity: [u8; 16]) -> Result<()> {

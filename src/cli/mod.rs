@@ -32,6 +32,8 @@ Usage: flashrill [--root DIR] [--gates DIR] [--gate-timeout-ms N] COMMAND
   wear-plan [--explain]         Show a static wear-leveling candidate
   wear                         Perform one static wear-leveling step
   retire BLOCK                 Drain and retire a block
+  replication-cursor           Show device identity and committed/oldest watermarks
+  replicate SINCE [END]        Emit the merged logical delta between two watermarks
   workload TRACE               Run and independently check a fresh-device trace
   help | version
 ";
@@ -292,6 +294,19 @@ fn dispatch(
             if !audit.problems.is_empty() {
                 return Ok(5);
             }
+        }
+        "replication-cursor" => {
+            args.end()?;
+            report::replication_cursor(out, &controller.replication_cursor()?)?;
+        }
+        "replicate" => {
+            let since = args.number("since LSN")?;
+            let end = match args.maybe_number("end LSN")? {
+                Some(end) => end,
+                None => controller.replication_cursor()?.committed_lsn,
+            };
+            args.end()?;
+            report::replication_delta(out, &controller.replicate(since, end)?)?;
         }
         "workload" => {
             let trace = args.path("workload trace")?;

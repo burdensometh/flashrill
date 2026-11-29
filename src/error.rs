@@ -25,6 +25,13 @@ pub enum Error {
         detail: String,
     },
     Fault(String),
+    /// The requested start watermark precedes the oldest provable journal
+    /// history (the checkpoint/compaction base). A partial log cannot prove a
+    /// complete delta, so the replica must be rebuilt with a full transfer.
+    ReplicationGap {
+        requested: u64,
+        oldest: u64,
+    },
 }
 
 impl Error {
@@ -44,6 +51,7 @@ impl Error {
             Self::NoSpace { .. } => 4,
             Self::BadPage { .. } => 5,
             Self::Fault(_) => 6,
+            Self::ReplicationGap { .. } => 7,
         }
     }
 }
@@ -68,6 +76,11 @@ impl fmt::Display for Error {
                 "need {requested} pages; available={available} protected_reserve={reserve}"
             ),
             Self::BadPage { lba, ppa, detail } => write!(f, "LBA {lba} at {ppa}: {detail}"),
+            Self::ReplicationGap { requested, oldest } => write!(
+                f,
+                "incremental replication from LSN {requested} is not provable: oldest retained \
+                 journal history begins at LSN {oldest}; perform a full replica rebuild"
+            ),
         }
     }
 }

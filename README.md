@@ -72,9 +72,36 @@ the command.
   stale or abandoned slots. `trace` shows receipts in the current journal
   segment, and `checkpoint` persists a validated state before compacting it.
 
+## Incremental replication
+
+A replica that has already confirmed a watermark (a committed journal LSN)
+only needs the logical changes after it. `replication-cursor` prints the
+device identity, the latest committed watermark and the oldest LSN whose
+history is still provable from the retained journal.
+
+`replicate SINCE [END]` builds one self-describing, fully merged logical
+delta for the half-open range `(SINCE, END]`; omitting `END` uses the cursor
+watermark. The result is bound to the device identity and the chosen end
+watermark and contains at most one entry per logical sector:
+
+- only host mapping publications and TRIM discards are logical changes.
+  GC, static wear-leveling and operator-retirement relocations preserve the
+  logical version and are physical moves, so they never appear in a delta;
+- repeated overwrites or discards of one sector collapse to its state at the
+  end watermark (the final payload, or a delete). Updates carry the sector
+  payload, its mapping address, logical version and a CRC32C;
+- the end watermark must be a committed publication or discard, and a
+  read-only open never reconciles work in flight, so uncommitted programs
+  cannot leak into the transfer;
+- when `SINCE` is older than the retained journal base (the checkpoint
+  compaction point), the command fails with exit code 7 and a
+  `ReplicationGap` message instead of presenting a partial log as a complete
+  delta. The replica must then be rebuilt with a full transfer.
+
 Ordinary command success exits 0. File I/O errors exit 1, invalid inputs 2,
-corrupt durable metadata 3, insufficient space 4, bad data pages 5 and
-injected faults 6. `verify` and `audit` exit 5 after reporting damage. Source
+corrupt durable metadata 3, insufficient space 4, bad data pages 5,
+injected faults 6 and an unprovable incremental replication start 7.
+`verify` and `audit` exit 5 after reporting damage. Source
 and destination addresses are shown as `block:page@erase_epoch`. Media
 bytes and metadata are simulated NAND behavior on one filesystem, with
 no claim about physical-device power-loss or ECC behavior.

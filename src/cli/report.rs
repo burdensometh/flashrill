@@ -6,6 +6,7 @@ use flashrill::controller::{AuditReport, PendingRecovery, WritePlan};
 use flashrill::journal::JournalInfo;
 use flashrill::mapping::MapEntry;
 use flashrill::reclaim::{MaintenanceAnalysis, MaintenancePlan, MaintenanceReport};
+use flashrill::replication::{ReplicationCursor, ReplicationDelta};
 use flashrill::telemetry::{DeviceReport, WorkloadReport};
 use flashrill::Result;
 
@@ -224,4 +225,68 @@ pub(super) fn workload(out: &mut dyn Write, item: &WorkloadReport) -> Result<()>
         item.checked_sectors, item.final_crc32c, item.host_bytes, item.programmed_bytes,
         item.trim_pages, item.erased_blocks, item.moved_pages,
     ))
+}
+
+pub(super) fn replication_cursor(out: &mut dyn Write, cursor: &ReplicationCursor) -> Result<()> {
+    line(
+        out,
+        format_args!(
+            "device={} committed_lsn={} oldest_lsn={}",
+            DeviceIdentity(cursor.identity),
+            cursor.committed_lsn,
+            cursor.oldest_lsn
+        ),
+    )
+}
+
+pub(super) fn replication_delta(out: &mut dyn Write, delta: &ReplicationDelta) -> Result<()> {
+    let header = &delta.header;
+    line(
+        out,
+        format_args!(
+            "replication_device={} since_lsn={} end_lsn={} changed_sectors={} deleted_sectors={}",
+            DeviceIdentity(header.identity),
+            header.since_lsn,
+            header.end_lsn,
+            header.changed_sectors,
+            header.deleted_sectors
+        ),
+    )?;
+    for change in &delta.changes {
+        match change {
+            flashrill::ReplicationChange::Update {
+                lba,
+                entry,
+                data,
+                crc32c,
+            } => line(
+                out,
+                format_args!(
+                    "change=update lba={} ppa={} version={} program={} bytes={} crc32c={:08x}",
+                    lba,
+                    entry.address,
+                    entry.logical_version,
+                    entry.program_id,
+                    data.len(),
+                    crc32c
+                ),
+            )?,
+            flashrill::ReplicationChange::Delete { lba } => {
+                line(out, format_args!("change=delete lba={lba}"))?
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Renders the 16-byte media identity the same way the statistics report does.
+struct DeviceIdentity([u8; 16]);
+
+impl fmt::Display for DeviceIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
 }

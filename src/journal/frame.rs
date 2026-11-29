@@ -176,6 +176,55 @@ impl Journal {
         draft.sync()?;
         draft.publish(&self.path)
     }
+
+    /// Replays the verified frames in `from..=to` without mutating device state.
+    ///
+    /// The window must stay inside the contiguous, checksum-verified journal
+    /// prefix: `from` is at least the journal base LSN and `to` at most the
+    /// last valid frame LSN. A torn or short tail is never reached because it
+    /// lies beyond `last_lsn`.
+    pub fn scan_range(&self, from: u64, to: u64) -> Result<Vec<(u64, Record)>> {
+        if from < self.info.journal_base_lsn || to > self.info.last_lsn || from > to {
+            return Err(Error::Corrupt(format!(
+                "journal scan window [{from},{to}] escapes verified prefix [{},{}]",
+                self.info.journal_base_lsn, self.info.last_lsn
+            )));
+        }
+        let mut file = self
+            .file
+            .try_clone()
+            .map_err(|e| Error::io("clone journal handle", &self.path, e))?;
+        // A cloned handle shares the original cursor, which recovery left at the
+        // end of the verified prefix; seek back to the first frame.
+        file.seek(SeekFrom::Start(HEADER_LEN as u64))
+            .map_err(|e| Error::io("rewind journal scan", &self.path, e))?;
+        let length = self.info.valid_bytes;
+        let mut pos = HEADER_LEN as u64;
+        let mut lsn = self.info.journal_base_lsn;
+        let mut frames = Vec::new();
+        while lsn < to {
+            let (next, record, size) = match read_frame(&mut file, &self.path, length, pos)? {
+                Some(frame) => frame,
+                None => break,
+            };
+            if lsn.checked_add(1) != Some(next) {
+                return Err(Error::Corrupt(format!(
+                    "noncontiguous journal prefix at byte {pos}"
+                )));
+            }
+            lsn = next;
+            pos += size;
+            if lsn >= from {
+                frames.push((lsn, record));
+            }
+        }
+        if lsn < to {
+            return Err(Error::Corrupt(format!(
+                "journal scan did not reach committed LSN {to}"
+            )));
+        }
+        Ok(frames)
+    }
 }
 
 fn header(identity: [u8; 16], base: u64) -> Vec<u8> {
