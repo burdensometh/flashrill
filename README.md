@@ -47,6 +47,10 @@ the command.
   can have a prefix if a later mapped page is damaged.
   Library callers can use `pin_read` to reuse the same shared view across
   ranges, then drop it to allow a writer. Read receipts record physical I/O.
+  Mapped pages that occupy physically consecutive slots are pulled in bounded
+  coalesced transfers (at most one MiB each) rather than one media read per
+  page; each page is still authenticated against its own mapping identity and
+  the stream is always emitted in LBA order with holes zero-filled.
 - TRIM discards mappings in a logical range and reports how many it
   removed. Repeating a discard only changes newly present mappings.
   Freed mappings make pages stale; capacity becomes programmable again

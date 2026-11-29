@@ -15,6 +15,11 @@ use super::page::{PageTag, FOOT, FOOT_BYTES, OOB_BYTES};
 const MAGIC: &[u8; 8] = b"FRIMAGE1";
 const IMAGE_HEADER: usize = 128;
 
+/// Upper bound on the bytes pulled by a single coalesced media read.
+/// Bounding each transfer keeps the staging buffer bounded regardless of
+/// how many mapped pages a logical span contains.
+pub(crate) const MAX_READ_BATCH_BYTES: usize = 1024 * 1024;
+
 pub struct Image {
     pub identity: [u8; 16],
     pub geometry: Geometry,
@@ -111,6 +116,16 @@ impl Image {
 
     pub fn payload_offset(&self, ppa: PageAddress) -> Result<u64> {
         Ok(self.slot_offset(ppa)? + OOB_BYTES as u64)
+    }
+
+    pub(crate) fn slot_bytes(&self) -> usize {
+        slot_bytes(self.geometry)
+    }
+
+    /// Largest number of consecutive slots that fit inside one bounded
+    /// coalesced transfer. Always at least one slot per geometry limits.
+    pub(crate) fn max_slots_per_read(&self) -> usize {
+        (MAX_READ_BATCH_BYTES / self.slot_bytes()).max(1)
     }
 
     pub fn activity(&self) -> IoActivity {
@@ -223,15 +238,46 @@ impl Image {
         Ok(result)
     }
 
-    pub fn read_page(
+    /// Reads `count` physically consecutive slots starting at `first` into
+    /// `buffer`, which must hold exactly `count * slot_bytes` bytes. The
+    /// pages share one bounded media transfer instead of one transfer each;
+    /// only pages inside the same block are considered consecutive.
+    pub(crate) fn read_slots(
         &self,
+        first: PageAddress,
+        count: usize,
+        buffer: &mut [u8],
+    ) -> Result<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        if !self.geometry.supports(first)
+            || first.page as usize + count > self.geometry.pages_per_block as usize
+        {
+            return Err(Error::Invalid(format!(
+                "coalesced read of {count} slots runs out of block {first}"
+            )));
+        }
+        let slot_bytes = self.slot_bytes();
+        if buffer.len() != count * slot_bytes {
+            return Err(Error::Invalid(
+                "coalesced read buffer does not match the slot span".into(),
+            ));
+        }
+        self.read_at(buffer, self.slot_offset(first)?)
+    }
+
+    /// Authenticates one raw slot against the mapping identity it must serve.
+    /// Each mapped page keeps its own independent check even when the bytes
+    /// arrived through a coalesced transfer.
+    pub(crate) fn check_slot(
+        &self,
+        slot: &[u8],
         ppa: PageAddress,
         lba: u64,
         version: u64,
     ) -> Result<(PageTag, Vec<u8>)> {
-        let mut slot = vec![0; slot_bytes(self.geometry)];
-        self.read_at(&mut slot, self.slot_offset(ppa)?)?;
-        let tag = PageTag::read(&slot).map_err(|e| Error::BadPage {
+        let tag = PageTag::read(slot).map_err(|e| Error::BadPage {
             lba,
             ppa,
             detail: e.to_string(),
@@ -244,6 +290,17 @@ impl Image {
             });
         }
         Ok((tag, slot[OOB_BYTES..slot.len() - FOOT_BYTES].to_vec()))
+    }
+
+    pub fn read_page(
+        &self,
+        ppa: PageAddress,
+        lba: u64,
+        version: u64,
+    ) -> Result<(PageTag, Vec<u8>)> {
+        let mut slot = vec![0; slot_bytes(self.geometry)];
+        self.read_at(&mut slot, self.slot_offset(ppa)?)?;
+        self.check_slot(&slot, ppa, lba, version)
     }
 
     pub(crate) fn program(
@@ -325,7 +382,7 @@ impl Image {
     }
 }
 
-fn slot_bytes(geometry: Geometry) -> usize {
+pub(crate) fn slot_bytes(geometry: Geometry) -> usize {
     OOB_BYTES + geometry.sector_bytes as usize + FOOT_BYTES
 }
 

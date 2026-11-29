@@ -47,7 +47,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     controller.checkpoint()?;
     let mut pinned = controller.pin_read()?;
     let reference = pinned.read(0, 1600, &mut io::sink())?;
-    assert_eq!(reference.physical.read_calls, 64);
+    // The 64 mapped pages occupy four physically consecutive block spans, so
+    // each span is served by one bounded coalesced read instead of 16 page
+    // reads: 4 media calls versus 64 for the old per-page path.
+    assert_eq!(reference.physical.read_calls, 4);
     assert_eq!(reference.physical.read_bytes, 64 * 568);
     println!(
         "sparse_read_media_calls={} sparse_read_media_bytes={} logical_bytes={}",

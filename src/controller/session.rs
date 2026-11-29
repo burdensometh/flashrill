@@ -37,6 +37,23 @@ impl Session<'_> {
         Ok((tag, data))
     }
 
+    /// Authenticates one slot pulled by a coalesced transfer. Every mapped
+    /// page is still checked against its own mapping identity, including the
+    /// durable program identifier, exactly as with a single-page read.
+    pub fn check_entry_slot(&self, entry: MapEntry, slot: &[u8]) -> Result<(PageTag, Vec<u8>)> {
+        let (tag, data) =
+            self.image
+                .check_slot(slot, entry.address, entry.lba, entry.logical_version)?;
+        if tag.program_id != entry.program_id {
+            return Err(Error::BadPage {
+                lba: entry.lba,
+                ppa: entry.address,
+                detail: "unexpected physical program identity".into(),
+            });
+        }
+        Ok((tag, data))
+    }
+
     pub fn program(
         &mut self,
         lba: u64,

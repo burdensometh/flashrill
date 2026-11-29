@@ -250,17 +250,42 @@ fn write_sectors(
 fn read_span(session: &Session<'_>, span: Range<u64>, out: &mut impl Write) -> Result<ReadReceipt> {
     let before = session.image.activity();
     let width = u64::from(session.state.geometry.sector_bytes);
-    let mut cursor = span.start;
-    let mut mapped = 0;
+    // Resolved entries are already in LBA order. Group them into physically
+    // consecutive runs, then split every run into bounded coalesced batches.
+    let entries: Vec<MapEntry> = session.state.mapping.resolve_span(span.clone()).collect();
+    let batches = plan_batches(&entries, session.image.max_slots_per_read());
+    let mapped = entries.len();
+
+    // One reusable, bounded transfer buffer. Slots fetched out of logical
+    // order are held here until their LBA is reached during emission.
+    let slot_bytes = session.image.slot_bytes();
+    let capacity = session.image.max_slots_per_read();
+    let mut transfer = vec![0u8; capacity * slot_bytes];
+    let mut fetched: Vec<Option<Vec<u8>>> = (0..entries.len()).map(|_| None).collect();
+
+    for batch in &batches {
+        let count = batch.members.len();
+        let buffer = &mut transfer[..count * slot_bytes];
+        session.image.read_slots(batch.first, count, buffer)?;
+        for (position, &index) in batch.members.iter().enumerate() {
+            let start = position * slot_bytes;
+            fetched[index] = Some(buffer[start..start + slot_bytes].to_vec());
+        }
+    }
+
+    // Emit strictly in LBA order. Identity is checked per page at this point,
+    // so a damaged later page leaves every earlier sector already written and
+    // never borrows another page's verified bytes.
     let zeros = [0; 64 * 1024];
     let output = Path::new("<output>");
-    for entry in session.state.mapping.resolve_span(span.clone()) {
+    let mut cursor = span.start;
+    for (index, entry) in entries.iter().enumerate() {
         zero_fill(out, (entry.lba - cursor) * width, &zeros)?;
-        let (_, data) = session.read_entry(entry)?;
+        let slot = fetched[index].as_ref().expect("batch fetched every mapping");
+        let (_, data) = session.check_entry_slot(*entry, slot)?;
         out.write_all(&data)
             .map_err(|e| Error::io("write sector output", output, e))?;
         cursor = entry.lba + 1;
-        mapped += 1;
     }
     zero_fill(out, (span.end - cursor) * width, &zeros)?;
     let sectors = span.end - span.start;
@@ -272,6 +297,58 @@ fn read_span(session: &Session<'_>, span: Range<u64>, out: &mut impl Write) -> R
         bytes: sectors * width,
         physical: session.image.activity().since(before),
     })
+}
+
+/// A coalesced read: `members` indexes into the LBA-ordered entry vector,
+/// while the pages themselves occupy consecutive physical slots at `first`.
+#[derive(Debug)]
+struct ReadBatch {
+    first: crate::PageAddress,
+    members: Vec<usize>,
+}
+
+fn physically_adjacent(prev: MapEntry, next: MapEntry) -> bool {
+    let pa = prev.address;
+    let pb = next.address;
+    pa.block == pb.block
+        && pa.page < u32::MAX
+        && pb.page == pa.page + 1
+        && pb.epoch == pa.epoch
+}
+
+/// Splits LBA-ordered entries into bounded batches of physically consecutive
+/// slots. Grouping is driven by physical position rather than logical order,
+/// so a span whose pages were programmed in reverse still coalesces: each
+/// batch records the LBA-vector indices it serves, leaving emission in LBA
+/// order to the caller. Entries on different blocks never share a batch.
+fn plan_batches(entries: &[MapEntry], max_slots: usize) -> Vec<ReadBatch> {
+    // Visit entries in physical (block, page) order; the stored index keeps
+    // the link back to each entry's logical position.
+    let mut physical_order: Vec<usize> = (0..entries.len()).collect();
+    physical_order.sort_by_key(|&index| {
+        let address = entries[index].address;
+        (address.block, address.page)
+    });
+
+    let mut batches: Vec<ReadBatch> = Vec::new();
+    for index in physical_order {
+        let entry = entries[index];
+        let can_extend = batches.last().is_some_and(|batch| {
+            batch.members.len() < max_slots && {
+                let previous = entries[*batch.members.last().unwrap()];
+                physically_adjacent(previous, entry)
+            }
+        });
+        if can_extend {
+            batches.last_mut().unwrap().members.push(index);
+        } else {
+            batches.push(ReadBatch {
+                first: entry.address,
+                members: vec![index],
+            });
+        }
+    }
+    batches
 }
 
 fn zero_fill(output: &mut impl Write, mut bytes: u64, zeros: &[u8]) -> Result<()> {
