@@ -4,15 +4,16 @@ use std::path::Path;
 
 use crate::binary::{crc32c, Decode, Encode};
 use crate::fsutil::Draft;
-use crate::mapping::MapEntry;
+use crate::mapping::{checked_span, MapEntry, TrimRange, MAX_BATCH_SECTORS, MAX_BATCH_TOKEN};
 use crate::telemetry::Counters;
 use crate::{Error, Geometry, Result};
 
-use super::{BadReason, BlockState, Health, State};
+use super::{BadReason, BatchReceipt, BlockState, Health, State};
 
 const MAGIC: &[u8; 8] = b"FRCKPT1\0";
 const MIN_BYTES: usize = 40;
 const MAX_BYTES: usize = 96 * 1024 * 1024;
+const MAX_BATCHES: usize = 1_000_000;
 
 pub(crate) fn save_checkpoint(path: &Path, identity: [u8; 16], state: &State) -> Result<Draft> {
     if !state.programs.is_empty()
@@ -44,6 +45,20 @@ pub(crate) fn save_checkpoint(path: &Path, identity: [u8; 16], state: &State) ->
         entry.encode(&mut body);
     }
     state.counters.encode(&mut body);
+    body.count(state.batches.len())?;
+    for receipt in state.batches.values() {
+        body.count(receipt.token.len())?;
+        body.bytes(receipt.token.as_bytes());
+        body.u64(receipt.lsn);
+        body.count(receipt.maps.len())?;
+        for entry in &receipt.maps {
+            entry.encode(&mut body);
+        }
+        body.count(receipt.trims.len())?;
+        for trim in &receipt.trims {
+            trim.encode(&mut body);
+        }
+    }
 
     let mut out = Encode::default();
     out.bytes(MAGIC);
@@ -115,8 +130,66 @@ pub(crate) fn load_checkpoint(
     }
     state.mapping.apply_batch(&entries)?;
     state.counters = Counters::decode(&mut input, geometry, &state.blocks)?;
+    if input.remaining() != 0 {
+        state.batches = decode_batches(&mut input, geometry, state.last_lsn)?;
+    }
     input.finish()?;
     Ok(state)
+}
+
+fn decode_batches(
+    input: &mut Decode<'_>,
+    geometry: Geometry,
+    last_lsn: u64,
+) -> Result<std::collections::BTreeMap<String, BatchReceipt>> {
+    let count = input.count(MAX_BATCHES, 16)?;
+    let mut batches = std::collections::BTreeMap::new();
+    for _ in 0..count {
+        let length = input.count(MAX_BATCH_TOKEN, 1)?;
+        let token = std::str::from_utf8(input.bytes(length)?)
+            .map_err(|_| input.invalid("batch token is not UTF-8"))?
+            .to_owned();
+        if token.is_empty() {
+            return Err(input.invalid("empty batch token"));
+        }
+        let lsn = input.u64()?;
+        if lsn == 0 || lsn > last_lsn {
+            return Err(input.invalid("batch receipt LSN exceeds checkpoint"));
+        }
+        let maps = decode_entries(input, MAX_BATCH_SECTORS)?;
+        let trims = decode_trims(input, MAX_BATCH_SECTORS)?;
+        if maps.is_empty() && trims.is_empty() {
+            return Err(input.invalid("empty batch receipt"));
+        }
+        for item in &maps {
+            if item.lba >= geometry.logical_sectors || !geometry.supports(item.address) {
+                return Err(input.invalid("batch receipt map outside geometry"));
+            }
+        }
+        for trim in &trims {
+            checked_span(geometry, trim.start, trim.sectors).map_err(|e| input.invalid(e))?;
+        }
+        let receipt = BatchReceipt {
+            token: token.clone(),
+            lsn,
+            maps,
+            trims,
+        };
+        if batches.insert(token, receipt).is_some() {
+            return Err(input.invalid("duplicate batch receipt token"));
+        }
+    }
+    Ok(batches)
+}
+
+fn decode_entries(input: &mut Decode<'_>, maximum: usize) -> Result<Vec<MapEntry>> {
+    let count = input.count(maximum, 28)?;
+    (0..count).map(|_| MapEntry::decode(input)).collect()
+}
+
+fn decode_trims(input: &mut Decode<'_>, maximum: usize) -> Result<Vec<TrimRange>> {
+    let count = input.count(maximum, 20)?;
+    (0..count).map(|_| TrimRange::decode(input)).collect()
 }
 
 fn block(input: &mut Decode<'_>, geometry: Geometry, lsn: u64) -> Result<BlockState> {

@@ -48,16 +48,22 @@ The 36-byte file header has `FRLOG1\0\0`, the device identity,
 | 7 EraseDone | `erase_id:u64` |
 | 8 Retire | `block:u32` |
 | 9 EraseRetry | `erase_id:u64` |
+| 10 BatchCommit | `token_len:u32, token bytes, map_count:u32, mapping receipts, trim_count:u32, then per trim: start_lba:u64, sectors:u64, removed:u32` |
 
 Origins 0–3 are host, GC, wear and operator retirement. The initial
 program and erase IDs are the LSN of the corresponding intent. A host
 program establishes a new logical version equal to its program ID. A
 relocation preserves its prior logical version. MapCommit consumes complete
 programs with matching predecessors and publishes their incoming receipts.
-All verified frames up to the checkpoint are covered by that checkpoint,
-even if still present in the journal after interruption. A short final
-frame is ignored by read-only open and discarded by writable recovery.
-A full invalid header, CRC, footer or a broken sequence is an error.
+BatchCommit is the barrier for a caller-identified multi-action batch: every
+listed program must already have a matching ProgramDone, the mappings and
+the discards are applied together, and the token is recorded for idempotent
+confirmation. A discard spans the pre-batch map and may not overlap a sector
+the same frame maps. Every verified frame up to the checkpoint is covered by
+that checkpoint, even if still present in the journal after interruption.
+A short final frame is ignored by read-only open and discarded by writable
+recovery. A full invalid header, CRC, footer or a broken sequence is an
+error.
 
 ## Checkpoint
 
@@ -74,6 +80,16 @@ Next come `map_count:u32`, that many mapping receipts in LBA order and
 eleven 64-bit counters: committed host bytes, four program-origin page
 counts, published move pages, completed orphan pages, torn abandoned
 programs, trimmed pages, completed erases, and erase retry requests.
+
+A v1 checkpoint may end after the counters or carry one further section:
+`batch_count:u32` followed by that many committed-batch receipts. Each
+receipt stores `token_len:u32, token bytes, lsn:u64, map_count:u32` with
+mapping receipts, and `trim_count:u32` with the same discard fields as the
+BatchCommit frame. The section lets a lost barrier acknowledgment be
+confirmed with the original token without replaying any program. Checkpoints
+written before batches existed end after the counters and remain valid;
+readers only decode the section when bytes remain.
+
 Pending operations are resolved before taking a checkpoint.
 
 The writer syncs the checkpoint draft, renames it over the previous

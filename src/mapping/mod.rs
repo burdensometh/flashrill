@@ -6,6 +6,37 @@ use crate::{Error, Geometry, PageAddress, Result};
 
 pub const MAX_BATCH_SECTORS: usize = 65_536;
 
+/// Longest batch token accepted by the durable protocol.
+pub const MAX_BATCH_TOKEN: usize = 64;
+
+/// A contiguous logical run discarded by one committed batch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TrimRange {
+    pub start: u64,
+    pub sectors: u64,
+    pub removed: u32,
+}
+
+impl TrimRange {
+    pub(crate) fn encode(self, out: &mut Encode) {
+        out.u64(self.start);
+        out.u64(self.sectors);
+        out.u32(self.removed);
+    }
+
+    pub(crate) fn decode(input: &mut Decode<'_>) -> Result<Self> {
+        Ok(Self {
+            start: input.u64()?,
+            sectors: input.u64()?,
+            removed: input.u32()?,
+        })
+    }
+
+    pub fn span(self) -> Range<u64> {
+        self.start..self.start + self.sectors
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MapEntry {
     pub lba: u64,
@@ -112,7 +143,7 @@ impl Mapping {
         Ok(())
     }
 
-    fn remove(&mut self, lba: u64) {
+    pub fn remove(&mut self, lba: u64) {
         if let Some(old) = self.entries.remove(&lba) {
             let pages = self
                 .locations

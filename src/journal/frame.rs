@@ -15,7 +15,7 @@ const FOOT: &[u8; 4] = b"FRJE";
 const HEADER_LEN: usize = 36;
 const FRAME_HEADER: usize = 24;
 const FRAME_FOOT: usize = 12;
-const MAX_PAYLOAD: usize = 1024 * 1024;
+const MAX_PAYLOAD: usize = 8 * 1024 * 1024;
 const MAX_TRACE: usize = 10_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

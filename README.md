@@ -18,6 +18,8 @@ mkdir -p var
 "$fr" --root var/device format config/demo.conf
 dd if=/dev/zero bs=512 count=3 status=none | "$fr" --root var/device write 0 - 3
 "$fr" --root var/device trim 1 1
+"$fr" --root var/device batch demo-1 write 2 - trim 0 1
+"$fr" --root var/device confirm demo-1
 "$fr" --root var/device read 0 3 - | sha256sum
 "$fr" --root var/device stats --blocks
 "$fr" --root var/device gc-plan --explain
@@ -52,6 +54,20 @@ the command.
   Freed mappings make pages stale; capacity becomes programmable again
   after a whole-block erase. Zero-length reads, writes and TRIM within
   the logical extent, including at its endpoint, leave the mapping alone.
+- A batch groups a run of writes and discards under a caller-chosen token
+  and publishes them at one barrier. `begin_batch TOKEN` stages in memory;
+  staged `write` and `trim` steps apply in call order, and the staging
+  handle reads its own overlay while every other handle keeps reading the
+  committed mapping. `commit_batch` programs the surviving sectors, syncs
+  each, then writes one `BatchCommit` frame carrying both the mappings and
+  the discards. Other readers observe the whole batch only after that frame
+  is durable, so a reopen sees the complete old state or the complete new
+  one, never a half batch. An uncommitted batch costs no media wear.
+  The token is persisted with the checkpoint. If the barrier's
+  acknowledgment is lost, `confirm TOKEN` (or re-committing the same
+  token) reports the original receipt and programs nothing again, so a
+  barrier may be confirmed repeatedly. Reusing a token for different work
+  is rejected.
 - The allocator protects at least a block of erased pages for relocation.
   On space pressure a host write can try one productive GC step. If the
   remaining budget cannot accommodate the full range, it rejects the write.
@@ -79,6 +95,15 @@ and destination addresses are shown as `block:page@erase_epoch`. Media
 bytes and metadata are simulated NAND behavior on one filesystem, with
 no claim about physical-device power-loss or ECC behavior.
 
+`batch TOKEN` takes `write LBA FILE` and `trim START COUNT` steps, where
+FILE is one sector, then commits and prints the receipt. `confirm TOKEN`
+prints the same receipt (`replayed=true`) from durable state alone, or
+`status=absent` when the barrier never landed. Rust callers use
+`begin_batch`, `Batch::write`, `Batch::trim`, `Batch::read`, `commit_batch`
+and `confirm_batch`; `BatchCommitReceipt` carries the token, barrier LSN,
+published mappings, discards and whether the call replayed an existing
+receipt.
+
 ## Accounting and verification
 
 The write-amplification numerator counts completed physical page payload
@@ -93,6 +118,7 @@ buckets describe all blocks, with a separate view of still writable blocks.
 cargo test --locked --offline
 bash scripts/demo.sh
 bash scripts/faults.sh
+bash scripts/batches.sh
 bash scripts/workloads.sh
 cargo bench --locked --offline --bench hotspots
 ```
@@ -100,7 +126,11 @@ cargo bench --locked --offline --bench hotspots
 The demo verifies independent expected bytes, TRIM, GC, static leveling
 and exact amplification. The fault script exercises a real process crash
 after a page header, an aborted mapping publication, a pending physical
-erase and a checkpoint with the old log still present. The benchmark prints
+erase and a checkpoint with the old log still present. The batch script
+crashes a process just before the barrier and again just after it, showing
+the complete old value before the barrier, the complete new mixing of writes
+and discard after it, and a repeated confirmation that leaves host and
+physical byte counts unchanged. The benchmark prints
 p50 and p95 durations with workload sizes for sparse reads, GC selection,
 checkpoint-plus-tail reopen and wear accounting.
 
@@ -123,6 +153,7 @@ an arm. Gate timeout defaults to 30 seconds. Rust code can inject a
 | `program-header` | Header written, before page payload |
 | `before-page-sync` / `after-page-sync` | Full page written, around physical synchronization |
 | `before-logical-commit` / `after-logical-commit` | Around the durable host or relocation mapping commit |
+| `before-batch-commit` / `after-batch-commit` | Around the single durable batch barrier frame |
 | `before-journal-sync` | Complete event frame written, before file sync |
 | `before-source-erase` | Relocated mapping is durable, before an erase intent |
 | `during-erase` / `after-erase-sync` | Mid-erase, or after physical sync before completion record |

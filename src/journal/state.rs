@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::mapping::{checked_span, MapEntry, Mapping, MAX_BATCH_SECTORS};
+use crate::mapping::{checked_span, MapEntry, Mapping, TrimRange, MAX_BATCH_SECTORS};
 use crate::telemetry::Counters;
 use crate::{Error, Geometry, PageAddress, Result};
 
@@ -49,6 +49,17 @@ pub(crate) struct PendingProgram {
     pub done: bool,
 }
 
+/// The durable result of one batch barrier. Keeping the full published delta
+/// lets a caller confirm a lost receipt with the original token without
+/// issuing any new physical program.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BatchReceipt {
+    pub token: String,
+    pub lsn: u64,
+    pub maps: Vec<MapEntry>,
+    pub trims: Vec<TrimRange>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct State {
     pub geometry: Geometry,
@@ -57,6 +68,7 @@ pub(crate) struct State {
     pub blocks: Vec<BlockState>,
     pub programs: BTreeMap<u64, PendingProgram>,
     prepared_slots: BTreeSet<(u32, u32)>,
+    pub batches: BTreeMap<String, BatchReceipt>,
     pub counters: Counters,
 }
 
@@ -74,6 +86,7 @@ impl State {
             blocks,
             programs: BTreeMap::new(),
             prepared_slots: BTreeSet::new(),
+            batches: BTreeMap::new(),
             counters: Counters::default(),
         }
     }
@@ -109,6 +122,9 @@ impl State {
                     .map_err(|e| Error::Corrupt(e.to_string()))?;
                 self.mapping.trim(span, removed)?;
                 self.counters.trim(u64::from(removed))?;
+            }
+            Record::BatchCommit { token, maps, trims } => {
+                self.batch_commit(lsn, token, maps, trims)?
             }
             Record::Erase { block, epoch } => {
                 let prior = self.block(block)?;
@@ -263,6 +279,109 @@ impl State {
         for id in ids {
             self.remove_program(*id);
         }
+        Ok(())
+    }
+
+    /// Reports the durable receipt of an already committed batch token.
+    pub fn batch(&self, token: &str) -> Option<&BatchReceipt> {
+        self.batches.get(token)
+    }
+
+    fn batch_commit(
+        &mut self,
+        lsn: u64,
+        token: String,
+        maps: Vec<MapEntry>,
+        trims: Vec<TrimRange>,
+    ) -> Result<()> {
+        if maps.is_empty() && trims.is_empty() {
+            return Err(Error::Corrupt("empty batch commit".into()));
+        }
+        if maps.len() > MAX_BATCH_SECTORS || trims.len() > MAX_BATCH_SECTORS {
+            return Err(Error::Corrupt("batch commit exceeds v1 limits".into()));
+        }
+        if self.batches.contains_key(&token) {
+            return Err(Error::Corrupt(format!(
+                "duplicate batch commit token {token:?}"
+            )));
+        }
+        let mut addresses = BTreeSet::new();
+        let mut batch_lbas = BTreeSet::new();
+        for item in &maps {
+            if item.program_id >= lsn
+                || item.lba >= self.geometry.logical_sectors
+                || !self.geometry.supports(item.address)
+                || !batch_lbas.insert(item.lba)
+            {
+                return Err(Error::Corrupt(format!(
+                    "batch map for LBA {} precedes its commitment",
+                    item.lba
+                )));
+            }
+            if !addresses.insert((item.address.block, item.address.page)) {
+                return Err(Error::Corrupt(
+                    "batch commit aliases a physical slot".into(),
+                ));
+            }
+            let attempt = self
+                .programs
+                .get(&item.program_id)
+                .filter(|attempt| attempt.done)
+                .ok_or_else(|| {
+                    Error::Corrupt(format!(
+                        "unconfirmed program {} in batch commit",
+                        item.program_id
+                    ))
+                })?;
+            if attempt.program.incoming != *item || attempt.program.origin != Origin::Host {
+                return Err(Error::Corrupt(format!(
+                    "batch map disagrees with program {}",
+                    item.program_id
+                )));
+            }
+        }
+        // Discards apply to the pre-batch map; the spans must not overlap and
+        // must not shadow a sector the same batch publishes.
+        let mut ordered: Vec<_> = trims.iter().map(|trim| trim.span()).collect();
+        ordered.sort_by_key(|span| span.start);
+        for pair in ordered.windows(2) {
+            if pair[0].end > pair[1].start {
+                return Err(Error::Corrupt("overlapping batch discards".into()));
+            }
+        }
+        if trims.iter().any(|trim| {
+            batch_lbas
+                .range(trim.start..trim.start + trim.sectors)
+                .next()
+                .is_some()
+        }) {
+            return Err(Error::Corrupt(
+                "batch discard overlaps a batch mapping".into(),
+            ));
+        }
+        for trim in &trims {
+            let span = checked_span(self.geometry, trim.start, trim.sectors)
+                .map_err(|e| Error::Corrupt(e.to_string()))?;
+            self.mapping.trim(span, trim.removed)?;
+            self.counters.trim(u64::from(trim.removed))?;
+        }
+        self.mapping.apply_batch(&maps)?;
+        if !maps.is_empty() {
+            self.counters
+                .host(maps.len() as u64 * u64::from(self.geometry.sector_bytes))?;
+        }
+        for item in &maps {
+            self.remove_program(item.program_id);
+        }
+        self.batches.insert(
+            token.clone(),
+            BatchReceipt {
+                token,
+                lsn,
+                maps,
+                trims,
+            },
+        );
         Ok(())
     }
 

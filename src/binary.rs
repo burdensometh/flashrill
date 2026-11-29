@@ -128,6 +128,10 @@ impl<'a> Decode<'a> {
         Ok(count)
     }
 
+    pub fn remaining(&self) -> usize {
+        self.data.len() - self.offset
+    }
+
     pub fn finish(self) -> Result<()> {
         if self.offset != self.data.len() {
             return Err(self.invalid("excess bytes"));

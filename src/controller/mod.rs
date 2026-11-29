@@ -1,11 +1,13 @@
 mod admission;
 mod audit;
+mod batch;
 mod io;
 mod recovery;
 mod session;
 
 pub use admission::{AdmissionStatus, WritePlan};
 pub use audit::{AuditProblem, AuditReport, Issue};
+pub use batch::{Batch, BatchCommitReceipt};
 pub use io::{ReadReceipt, ReadView, TrimReceipt, VerifyReport, WriteReceipt};
 pub use recovery::{PendingRecovery, RecoveryAction};
 pub(crate) use session::Session;

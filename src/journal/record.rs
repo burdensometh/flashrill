@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::binary::{Decode, Encode};
-use crate::mapping::{MapEntry, MAX_BATCH_SECTORS};
+use crate::mapping::{MapEntry, TrimRange, MAX_BATCH_SECTORS, MAX_BATCH_TOKEN};
 use crate::{Error, PageAddress, Result};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,6 +87,14 @@ pub(crate) enum Record {
         count: u64,
         removed: u32,
     },
+    /// One atomic publication for a caller-identified batch. Every listed
+    /// program must already be physically complete; the mappings and discards
+    /// become visible together or not at all.
+    BatchCommit {
+        token: String,
+        maps: Vec<MapEntry>,
+        trims: Vec<TrimRange>,
+    },
     Erase {
         block: u32,
         epoch: u64,
@@ -110,6 +118,7 @@ impl Record {
             Self::Abandon { .. } => "abandon",
             Self::Commit { .. } => "map-commit",
             Self::Trim { .. } => "trim",
+            Self::BatchCommit { .. } => "batch-commit",
             Self::Erase { .. } => "erase-intent",
             Self::EraseDone { .. } => "erase-done",
             Self::EraseRetry { .. } => "erase-retry",
@@ -138,6 +147,12 @@ impl Record {
                 ids[0],
                 ids[ids.len() - 1]
             ),
+            Self::BatchCommit { token, maps, trims } => format!(
+                "token={token} maps={} trims={} removed={}",
+                maps.len(),
+                trims.len(),
+                trims.iter().map(|trim| trim.removed as u64).sum::<u64>()
+            ),
             Self::Trim {
                 start,
                 count,
@@ -160,6 +175,7 @@ impl Record {
             Self::EraseDone { .. } => 7,
             Self::Retire { .. } => 8,
             Self::EraseRetry { .. } => 9,
+            Self::BatchCommit { .. } => 10,
         };
         out.u8(code);
         match self {
@@ -199,6 +215,18 @@ impl Record {
                 out.u64(*epoch);
             }
             Self::Retire { block } => out.u32(*block),
+            Self::BatchCommit { token, maps, trims } => {
+                out.count(token.len())?;
+                out.bytes(token.as_bytes());
+                out.count(maps.len())?;
+                for entry in maps {
+                    entry.encode(&mut out);
+                }
+                out.count(trims.len())?;
+                for trim in trims {
+                    trim.encode(&mut out);
+                }
+            }
         }
         Ok(out.0)
     }
@@ -256,9 +284,34 @@ impl Record {
                 block: input.u32()?,
             },
             9 => Self::EraseRetry { id: input.u64()? },
+            10 => {
+                let length = input.count(MAX_BATCH_TOKEN, 1)?;
+                let token = std::str::from_utf8(input.bytes(length)?)
+                    .map_err(|_| input.invalid("batch token is not UTF-8"))?
+                    .to_owned();
+                if token.is_empty() {
+                    return Err(input.invalid("empty batch token"));
+                }
+                let maps = decode_entries(&mut input)?;
+                let count = input.count(MAX_BATCH_SECTORS, 20)?;
+                let mut trims = Vec::with_capacity(count);
+                for _ in 0..count {
+                    trims.push(TrimRange::decode(&mut input)?);
+                }
+                if maps.is_empty() && trims.is_empty() {
+                    return Err(input.invalid("empty batch commit"));
+                }
+                Self::BatchCommit { token, maps, trims }
+            }
             _ => return Err(Error::Corrupt("unknown journal event type".into())),
         };
         input.finish()?;
         Ok(record)
     }
+}
+
+fn decode_entries(input: &mut Decode<'_>) -> Result<Vec<MapEntry>> {
+    // MapEntry encodes to 28 bytes; a shorter remainder cannot hold the item.
+    let count = input.count(MAX_BATCH_SECTORS, 28)?;
+    (0..count).map(|_| MapEntry::decode(input)).collect()
 }

@@ -19,6 +19,8 @@ Usage: flashrill [--root DIR] [--gates DIR] [--gate-timeout-ms N] COMMAND
   write START INPUT [COUNT]    Program sectors from a file or - for stdin
   write-plan START COUNT       Estimate host capacity without reserving pages
   trim START COUNT             Discard a logical span
+  batch TOKEN COMMANDS...      Stage writes and discards, publish them at one barrier
+  confirm TOKEN                Show the durable receipt of a committed batch
   map [START COUNT]            Show addresses and versions of mapped sectors
   verify                       Verify all live mapped page identities and bytes
   audit                        Compare mapped and unmapped slots to durable receipts
@@ -131,6 +133,50 @@ fn dispatch(
                 report::maintenance(out, &maintenance)?;
             }
             report::mapping(out, &receipt.entries)?;
+        }
+        "batch" => {
+            let token = args.word("batch token")?;
+            let mut batch = controller.begin_batch(token)?;
+            loop {
+                match args.maybe_word()?.as_deref() {
+                    None => break,
+                    Some("write") => {
+                        let start: u64 = args.number("start LBA")?;
+                        let path = args.path("input")?;
+                        let width = controller.geometry()?.sector_bytes as u64;
+                        let bytes = read_input(&path, width)?;
+                        if bytes.len() as u64 != width {
+                            return Err(Error::Invalid(format!(
+                                "batch write sector must be exactly {width} bytes"
+                            )));
+                        }
+                        batch.write(start, &bytes)?;
+                    }
+                    Some("trim") => {
+                        let start = args.number("start LBA")?;
+                        let count = args.number("sector count")?;
+                        batch.trim(start, count)?;
+                    }
+                    Some(other) => {
+                        return Err(Error::Invalid(format!(
+                            "unknown batch step {other:?}; use write or trim"
+                        )))
+                    }
+                }
+            }
+            let receipt = controller.commit_batch(batch)?;
+            report::batch(out, &receipt)?;
+            if let Some(maintenance) = receipt.foreground_gc {
+                report::maintenance(out, &maintenance)?;
+            }
+        }
+        "confirm" => {
+            let token = args.word("batch token")?;
+            args.end()?;
+            match controller.confirm_batch(&token)? {
+                Some(receipt) => report::batch(out, &receipt)?,
+                None => report::line(out, format_args!("batch_token={token} status=absent"))?,
+            }
         }
         "trim" => {
             let start = args.number("start LBA")?;

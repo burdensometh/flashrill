@@ -2,9 +2,9 @@ use std::fmt;
 use std::io::Write;
 use std::path::Path;
 
-use flashrill::controller::{AuditReport, PendingRecovery, WritePlan};
+use flashrill::controller::{AuditReport, BatchCommitReceipt, PendingRecovery, WritePlan};
 use flashrill::journal::JournalInfo;
-use flashrill::mapping::MapEntry;
+use flashrill::mapping::{MapEntry, TrimRange};
 use flashrill::reclaim::{MaintenanceAnalysis, MaintenancePlan, MaintenanceReport};
 use flashrill::telemetry::{DeviceReport, WorkloadReport};
 use flashrill::Result;
@@ -35,6 +35,37 @@ pub(super) fn mapping(out: &mut dyn Write, entries: &[MapEntry]) -> Result<()> {
                 "lba={} ppa={} version={} program={}",
                 entry.lba, entry.address, entry.logical_version, entry.program_id
             ),
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn batch(out: &mut dyn Write, item: &BatchCommitReceipt) -> Result<()> {
+    line(
+        out,
+        format_args!(
+            "batch_token={} batch_lsn={} maps={} trims={} removed={} replayed={}",
+            item.token,
+            item.lsn,
+            item.maps.len(),
+            item.trims.len(),
+            item.trims
+                .iter()
+                .map(|trim| u64::from(trim.removed))
+                .sum::<u64>(),
+            item.replayed,
+        ),
+    )?;
+    mapping(out, &item.maps)?;
+    for TrimRange {
+        start,
+        sectors,
+        removed,
+    } in &item.trims
+    {
+        line(
+            out,
+            format_args!("discard_start={start} sectors={sectors} removed={removed}"),
         )?;
     }
     Ok(())
