@@ -17,6 +17,7 @@ Usage: flashrill [--root DIR] [--gates DIR] [--gate-timeout-ms N] COMMAND
   format CONFIG                Format a new device directory
   read START COUNT OUTPUT      Read sectors to a file or - for stdout
   write START INPUT [COUNT]    Program sectors from a file or - for stdin
+  write-conditional PLAN INPUT Program targets atomically if their versions match
   write-plan START COUNT       Estimate host capacity without reserving pages
   trim START COUNT             Discard a logical span
   map [START COUNT]            Show addresses and versions of mapped sectors
@@ -144,6 +145,31 @@ fn dispatch(
                     receipt.lsn, receipt.start, receipt.sectors, receipt.removed
                 ),
             )?;
+        }
+        "write-conditional" => {
+            let plan_path = args.path("conditional plan")?;
+            let input = args.path("input")?;
+            args.end()?;
+            let plan = read_conditional_plan(&plan_path)?;
+            let receipt = if input == Path::new("-") {
+                let mut stream = input_stream(&input)?;
+                controller.write_conditional_from(&plan, &mut stream)?
+            } else {
+                let bytes = read_input(&input, 64 * 1024 * 1024)?;
+                controller.write_conditional(&plan, &bytes)?
+            };
+            report::line(
+                out,
+                format_args!(
+                    "write_lsn={} targets={}",
+                    receipt.lsn,
+                    receipt.entries.len()
+                ),
+            )?;
+            if let Some(maintenance) = receipt.foreground_gc {
+                report::maintenance(out, &maintenance)?;
+            }
+            report::mapping(out, &receipt.entries)?;
         }
         "write-plan" => {
             let start = args.number("start LBA")?;
@@ -384,6 +410,48 @@ fn read_input(path: &Path, limit: u64) -> Result<Vec<u8>> {
         )));
     }
     Ok(bytes)
+}
+
+/// Reads a conditional plan: one `LBA VERSION` pair per line, where VERSION
+/// is a logical version from `map` or `unmapped` to require a hole. Empty
+/// lines and `#` comments are ignored.
+fn read_conditional_plan(path: &Path) -> Result<Vec<flashrill::controller::ConditionalTarget>> {
+    let raw = std::fs::read(path).map_err(|e| io_error("read conditional plan", path, e))?;
+    let text = String::from_utf8(raw)
+        .map_err(|_| Error::Invalid("conditional plan must be UTF-8 text".into()))?;
+    let mut plan = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let lba: u64 = fields
+            .next()
+            .unwrap_or_default()
+            .parse()
+            .map_err(|_| Error::Invalid(format!("plan line {}: invalid LBA", index + 1)))?;
+        let version = match fields.next() {
+            Some("unmapped") => None,
+            Some(raw) => Some(raw.parse::<u64>().map_err(|_| {
+                Error::Invalid(format!("plan line {}: invalid version {raw:?}", index + 1))
+            })?),
+            None => {
+                return Err(Error::Invalid(format!(
+                    "plan line {}: missing version or \"unmapped\"",
+                    index + 1
+                )))
+            }
+        };
+        if fields.next().is_some() {
+            return Err(Error::Invalid(format!(
+                "plan line {}: unexpected extra field",
+                index + 1
+            )));
+        }
+        plan.push(flashrill::controller::ConditionalTarget { lba, version });
+    }
+    Ok(plan)
 }
 
 pub(super) fn io_error(operation: &'static str, file: &Path, source: std::io::Error) -> Error {

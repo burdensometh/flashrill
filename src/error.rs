@@ -24,6 +24,10 @@ pub enum Error {
         ppa: crate::PageAddress,
         detail: String,
     },
+    /// A conditional write observed at least one changed target. Nothing was written.
+    Conflict {
+        conflicts: Vec<crate::mapping::VersionConflict>,
+    },
     Fault(String),
 }
 
@@ -44,6 +48,7 @@ impl Error {
             Self::NoSpace { .. } => 4,
             Self::BadPage { .. } => 5,
             Self::Fault(_) => 6,
+            Self::Conflict { .. } => 7,
         }
     }
 }
@@ -68,6 +73,20 @@ impl fmt::Display for Error {
                 "need {requested} pages; available={available} protected_reserve={reserve}"
             ),
             Self::BadPage { lba, ppa, detail } => write!(f, "LBA {lba} at {ppa}: {detail}"),
+            Self::Conflict { conflicts } => {
+                write!(
+                    f,
+                    "conditional write rejected; {} conflicting sector(s): ",
+                    conflicts.len()
+                )?;
+                for (index, conflict) in conflicts.iter().enumerate() {
+                    if index != 0 {
+                        f.write_str("; ")?;
+                    }
+                    write!(f, "{conflict}")?;
+                }
+                Ok(())
+            }
         }
     }
 }

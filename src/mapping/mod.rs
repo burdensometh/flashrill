@@ -1,10 +1,33 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::ops::Range;
 
 use crate::binary::{Decode, Encode};
 use crate::{Error, Geometry, PageAddress, Result};
 
 pub const MAX_BATCH_SECTORS: usize = 65_536;
+
+/// A target whose observed logical version no longer matches its committed one.
+/// `None` means the sector was unmapped (a hole); versions are never zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VersionConflict {
+    pub lba: u64,
+    pub expected: Option<u64>,
+    pub actual: Option<u64>,
+}
+
+impl fmt::Display for VersionConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.expected {
+            Some(version) => write!(f, "LBA {} (expected version {version}", self.lba)?,
+            None => write!(f, "LBA {} (expected unmapped", self.lba)?,
+        }
+        match self.actual {
+            Some(version) => write!(f, ", actual version {version})"),
+            None => f.write_str(", actual unmapped)"),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MapEntry {

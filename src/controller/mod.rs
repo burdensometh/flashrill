@@ -6,7 +6,7 @@ mod session;
 
 pub use admission::{AdmissionStatus, WritePlan};
 pub use audit::{AuditProblem, AuditReport, Issue};
-pub use io::{ReadReceipt, ReadView, TrimReceipt, VerifyReport, WriteReceipt};
+pub use io::{ConditionalTarget, ReadReceipt, ReadView, TrimReceipt, VerifyReport, WriteReceipt};
 pub use recovery::{PendingRecovery, RecoveryAction};
 pub(crate) use session::Session;
 

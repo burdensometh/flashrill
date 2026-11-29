@@ -230,6 +230,7 @@ impl State {
         }
         let mut entries: Vec<MapEntry> = Vec::with_capacity(ids.len());
         let mut origin = None;
+        let mut lbas = BTreeSet::new();
         for id in ids {
             let attempt = self
                 .programs
@@ -241,14 +242,9 @@ impl State {
             if origin.is_some_and(|first| first != program.origin) {
                 return Err(Error::Corrupt("mixed origins in map commit".into()));
             }
-            if program.origin == Origin::Host
-                && entries
-                    .last()
-                    .is_some_and(|last| program.incoming.lba != last.lba + 1)
-            {
-                return Err(Error::Corrupt(
-                    "host map commit is not a contiguous logical span".into(),
-                ));
+            // A host batch may be scattered, but a sector may only appear once.
+            if !lbas.insert(program.incoming.lba) {
+                return Err(Error::Corrupt("map commit aliases a logical sector".into()));
             }
             entries.push(program.incoming);
             origin = Some(program.origin);

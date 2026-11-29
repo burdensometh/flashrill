@@ -39,6 +39,19 @@ the command.
   transient local staging. Every supplied sector is programmed at a new
   physical location. A single durable mapping record publishes the entire
   range. The receipt contains its LSN and each new address and version.
+- A conditional write updates several targets that need not be adjacent in
+  one atomic, version-checked batch. Read the observed versions with
+  `scan_conditional` (or the `map` command), then submit matching targets
+  plus one payload sector per target in plan order. Each target's observed
+  logical version is rechecked under the exclusive lock; if any was
+  overwritten, trimmed, or erased after it was observed, the whole batch is
+  rejected with the conflicting sectors and nothing is programmed. A target
+  that only moved during GC or wear leveling keeps its version and still
+  matches. When every version matches, all targets are programmed and
+  published by one mapping record, so they become visible together after a
+  reopen. Targets not named in the batch keep their values and versions.
+  The CLI form is `write-conditional PLAN INPUT`, where `PLAN` holds one
+  `LBA VERSION` or `LBA unmapped` line per target.
 - A read pins the current committed mapping under the device's shared
   lock. Requests specify a start and count, so the end is exclusive.
   Unmapped sectors read as zeros. A stored all-zero or all-FF sector is
@@ -73,8 +86,9 @@ the command.
   segment, and `checkpoint` persists a validated state before compacting it.
 
 Ordinary command success exits 0. File I/O errors exit 1, invalid inputs 2,
-corrupt durable metadata 3, insufficient space 4, bad data pages 5 and
-injected faults 6. `verify` and `audit` exit 5 after reporting damage. Source
+corrupt durable metadata 3, insufficient space 4, bad data pages 5,
+injected faults 6 and rejected conditional writes 7. `verify` and `audit`
+exit 5 after reporting damage. Source
 and destination addresses are shown as `block:page@erase_epoch`. Media
 bytes and metadata are simulated NAND behavior on one filesystem, with
 no claim about physical-device power-loss or ECC behavior.
@@ -122,8 +136,7 @@ an arm. Gate timeout defaults to 30 seconds. Rust code can inject a
 |---|---|
 | `program-header` | Header written, before page payload |
 | `before-page-sync` / `after-page-sync` | Full page written, around physical synchronization |
-| `before-logical-commit` / `after-logical-commit` | Around the durable host or relocation mapping commit |
-| `before-journal-sync` | Complete event frame written, before file sync |
+| `before-logical-commit` / `after-logical-commit` | Around the durable host or relocation mapping commit || `before-journal-sync` | Complete event frame written, before file sync |
 | `before-source-erase` | Relocated mapping is durable, before an erase intent |
 | `during-erase` / `after-erase-sync` | Mid-erase, or after physical sync before completion record |
 | `before-checkpoint-install` / `after-checkpoint-install` | Synced replacement around installation, before compacting the covered prefix |

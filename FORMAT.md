@@ -54,6 +54,9 @@ program and erase IDs are the LSN of the corresponding intent. A host
 program establishes a new logical version equal to its program ID. A
 relocation preserves its prior logical version. MapCommit consumes complete
 programs with matching predecessors and publishes their incoming receipts.
+A host batch may name non-adjacent logical sectors; they still share the
+one commit that makes them live together. Relocation keeps the prior
+version, so it never invalidates an observation made before a move.
 All verified frames up to the checkpoint are covered by that checkpoint,
 even if still present in the journal after interruption. A short final
 frame is ignored by read-only open and discarded by writable recovery.
