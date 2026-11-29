@@ -5,6 +5,8 @@ use crate::binary::{Decode, Encode};
 use crate::journal::{BlockState, Health, JournalInfo, Origin, State};
 use crate::{Error, Geometry, Result};
 
+use super::RangeReport;
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Counters {
     host_bytes: u64,
@@ -41,6 +43,18 @@ impl Counters {
         plus(&mut self.trimmed, pages)
     }
 
+    pub(crate) fn host_bytes(&self) -> u64 {
+        self.host_bytes
+    }
+
+    pub(crate) fn moved_pages(&self) -> u64 {
+        self.moved
+    }
+
+    pub(crate) fn orphan_pages(&self) -> u64 {
+        self.orphans
+    }
+
     pub fn erase(&mut self) -> Result<()> {
         plus(&mut self.erase_count, 1)
     }
@@ -59,7 +73,7 @@ impl Counters {
         Ok(())
     }
 
-    fn physical_bytes(&self, geometry: Geometry) -> Result<u64> {
+    pub(crate) fn physical_bytes(&self, geometry: Geometry) -> Result<u64> {
         self.programmed
             .iter()
             .try_fold(0_u64, |acc, pages| acc.checked_add(*pages))
@@ -168,6 +182,9 @@ pub struct DeviceReport {
     pub erased_blocks: u64,
     pub erase_retries: u64,
     pub pending_programs: usize,
+    /// Per-range attribution followed by the unknown partition. Empty when
+    /// range accounting is not enabled.
+    pub ranges: Vec<RangeReport>,
 }
 
 impl DeviceReport {
@@ -178,6 +195,11 @@ impl DeviceReport {
         state: &State,
     ) -> Result<Self> {
         let counters = &state.counters;
+        let ranges = if state.ranges.is_enabled() {
+            state.ranges.reports()
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             identity: crate::fsutil::hex(&identity),
             geometry: state.geometry,
@@ -194,6 +216,7 @@ impl DeviceReport {
             erased_blocks: counters.erase_count,
             erase_retries: counters.erase_retries,
             pending_programs: state.programs.len(),
+            ranges,
         })
     }
 

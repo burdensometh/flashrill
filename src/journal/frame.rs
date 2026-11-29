@@ -9,6 +9,49 @@ use crate::{Boundary, Checkpoint, Error, Result};
 
 use super::{Record, State};
 
+/// Reads every intact frame from a journal without mutating any state.
+///
+/// Used to catch an auxiliary ledger up from an older snapshot: the journal
+/// still contains the frames between the two LSNs because compaction happens
+/// only after the accompanying durable state is fully published.
+pub(crate) fn read_frames(path: &Path, identity: [u8; 16]) -> Result<Vec<(u64, Record)>> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .open(path)
+        .map_err(|e| Error::io("open journal for range catch-up", path, e))?;
+    let length = file
+        .metadata()
+        .map_err(|e| Error::io("inspect journal length", path, e))?
+        .len();
+    if length < HEADER_LEN as u64 {
+        return Err(Error::Corrupt("short journal header".into()));
+    }
+    let mut header_bytes = [0; HEADER_LEN];
+    read(&mut file, path, &mut header_bytes)?;
+    let mut input = Decode::new(&header_bytes, "journal header");
+    if input.bytes(8)? != MAGIC || input.bytes(16)? != identity {
+        return Err(input.invalid("journal format or device identity mismatch"));
+    }
+    let base = input.u64()?;
+    if input.u32()? != crc32c(&header_bytes[..HEADER_LEN - 4]) {
+        return Err(input.invalid("invalid journal header CRC32C"));
+    }
+    let mut frames = Vec::new();
+    let mut pos = HEADER_LEN as u64;
+    let mut last = base;
+    while let Some((lsn, record, bytes)) = read_frame(&mut file, path, length, pos)? {
+        if last.checked_add(1) != Some(lsn) {
+            return Err(Error::Corrupt(format!(
+                "noncontiguous journal prefix at byte {pos}"
+            )));
+        }
+        last = lsn;
+        frames.push((lsn, record));
+        pos += bytes;
+    }
+    Ok(frames)
+}
+
 const MAGIC: &[u8; 8] = b"FRLOG1\0\0";
 const FRAME: &[u8; 4] = b"FRJ1";
 const FOOT: &[u8; 4] = b"FRJE";

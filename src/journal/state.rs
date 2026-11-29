@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::mapping::{checked_span, MapEntry, Mapping, MAX_BATCH_SECTORS};
-use crate::telemetry::Counters;
+use crate::telemetry::{Counters, RangeLedger};
 use crate::{Error, Geometry, PageAddress, Result};
 
 use super::{BadReason, Origin, Program, Record};
@@ -58,6 +58,7 @@ pub(crate) struct State {
     pub programs: BTreeMap<u64, PendingProgram>,
     prepared_slots: BTreeSet<(u32, u32)>,
     pub counters: Counters,
+    pub ranges: RangeLedger,
 }
 
 impl State {
@@ -75,6 +76,7 @@ impl State {
             programs: BTreeMap::new(),
             prepared_slots: BTreeSet::new(),
             counters: Counters::default(),
+            ranges: RangeLedger::disabled(geometry),
         }
     }
 
@@ -202,7 +204,8 @@ impl State {
             return Err(Error::Corrupt(format!("duplicate completed program {id}")));
         }
         entry.done = true;
-        self.counters.program(entry.program.origin)
+        self.counters.program(entry.program.origin)?;
+        self.ranges.program_done(id, entry.program.incoming.lba)
     }
 
     fn remove_program(&mut self, id: u64) -> Option<PendingProgram> {
@@ -221,7 +224,8 @@ impl State {
                 "completed program cannot be marked torn".into(),
             ));
         }
-        self.counters.abandon(entry.done, torn)
+        self.counters.abandon(entry.done, torn)?;
+        self.ranges.abandon(id, entry.done)
     }
 
     fn commit(&mut self, ids: &[u64]) -> Result<()> {
@@ -260,6 +264,8 @@ impl State {
         } else {
             self.counters.move_pages(ids.len() as u64)?;
         }
+        self.ranges
+            .commit(ids, origin.expect("nonempty commit sets origin"))?;
         for id in ids {
             self.remove_program(*id);
         }

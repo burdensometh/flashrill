@@ -23,6 +23,7 @@ Usage: flashrill [--root DIR] [--gates DIR] [--gate-timeout-ms N] COMMAND
   verify                       Verify all live mapped page identities and bytes
   audit                        Compare mapped and unmapped slots to durable receipts
   stats [--blocks]             Show capacity, wear, bad blocks and amplification
+  attach-ranges SPEC           Enable per-range amplification (start:end,...)
   inspect                      Show durable journal and checkpoint positions
   trace [COUNT]                Print the last events in the current journal
   recover [--plan]             Reconcile incomplete physical work or show actions
@@ -189,6 +190,18 @@ fn dispatch(
             };
             args.end()?;
             report::stats(out, &controller.statistics()?, blocks)?;
+        }
+        "attach-ranges" => {
+            let spec = args.word("range specification")?;
+            args.end()?;
+            let ranges = flashrill::telemetry::parse_ranges(&spec)?;
+            controller.attach_ranges(ranges)?;
+            let stats = controller.statistics()?;
+            report::line(
+                out,
+                format_args!("range_ledger=attached partitions={}", stats.ranges.len()),
+            )?;
+            report::ranges(out, &stats.ranges)?;
         }
         "inspect" => {
             args.end()?;

@@ -55,6 +55,7 @@ pub fn options() -> FormatOptions {
             wear_gap: 1,
         },
         factory_bad: BTreeSet::new(),
+        account_ranges: Vec::new(),
     }
 }
 

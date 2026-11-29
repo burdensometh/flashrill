@@ -39,6 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         FormatOptions {
             geometry,
             factory_bad: Default::default(),
+            account_ranges: Vec::new(),
         },
     )?;
     let sparse = vec![0x95; 32 * 512];

@@ -6,7 +6,7 @@ use flashrill::controller::{AuditReport, PendingRecovery, WritePlan};
 use flashrill::journal::JournalInfo;
 use flashrill::mapping::MapEntry;
 use flashrill::reclaim::{MaintenanceAnalysis, MaintenancePlan, MaintenanceReport};
-use flashrill::telemetry::{DeviceReport, WorkloadReport};
+use flashrill::telemetry::{DeviceReport, RangeReport, WorkloadReport};
 use flashrill::Result;
 
 pub(super) fn line(out: &mut dyn Write, value: fmt::Arguments<'_>) -> Result<()> {
@@ -113,6 +113,7 @@ pub(super) fn stats(out: &mut dyn Write, item: &DeviceReport, blocks: bool) -> R
             item.erase_retries,
         ),
     )?;
+    ranges(out, &item.ranges)?;
     let buckets = |values: &std::collections::BTreeMap<u64, usize>| {
         values
             .iter()
@@ -136,6 +137,32 @@ pub(super) fn stats(out: &mut dyn Write, item: &DeviceReport, blocks: bool) -> R
                 block.live, block.stale, block.torn, block.erased, block.placeable(), block.role(), block.pending,
             ))?;
         }
+    }
+    Ok(())
+}
+
+pub(super) fn ranges(out: &mut dyn Write, items: &[RangeReport]) -> Result<()> {
+    for item in items {
+        let label = match &item.range {
+            Some(range) => format!("{}:{}", range.start, range.end),
+            None => "unknown".into(),
+        };
+        let amplification = item
+            .counters
+            .write_amplification()
+            .map_or_else(|| "none".into(), |value| format!("{value:.6}"));
+        line(
+            out,
+            format_args!(
+                "range={} host_bytes={} programmed_bytes={} amplification={} moved_bytes={} orphan_bytes={}",
+                label,
+                item.counters.host_bytes,
+                item.counters.programmed_bytes,
+                amplification,
+                item.counters.moved_bytes,
+                item.counters.orphan_bytes,
+            ),
+        )?;
     }
     Ok(())
 }

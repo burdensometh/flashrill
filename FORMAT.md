@@ -81,3 +81,32 @@ checkpoint, syncs the containing directory, then replaces the journal
 with a new file based at the checkpoint LSN. A crash between the two
 replacements leaves a newer valid checkpoint and its covered journal
 prefix. Recovery verifies frame continuity and applies only the suffix.
+
+## Range ledger
+
+When per-range write amplification is enabled, the device directory also
+contains `ranges.v1`. The file is absent on devices that never attached
+ranges, and the v1 checkpoint and journal formats above are unchanged.
+
+The file starts with eight-byte magic `FRRNG1\0\0`, the 16-byte device
+identity, `body_bytes:u32`, the body and a CRC32C over all preceding
+bytes. The body holds `snapshot_lsn:u64`, `sector_bytes:u64`,
+`range_count:u32` and that many half-open logical intervals as
+`start:u64, end:u64`. Intervals are non-empty, ordered and non-overlapping.
+Each interval is followed by four 64-bit counters (`host_bytes`,
+`programmed_bytes`, `moved_bytes`, `orphan_bytes`), and a final identical
+counter block describes the standalone unknown partition.
+
+The ledger is a full snapshot paired with the checkpoint at
+`snapshot_lsn`. Host bytes count only committed host sectors, charged to
+the range that contains each actual LBA; relocation writes are charged to
+the range owning the moved live page; fully programmed orphan pages enter
+only the numerator of their LBA's partition; torn programs enter nowhere.
+Bytes accumulated before the ranges were attached cannot be re-attributed
+and remain in the unknown partition. On open, the snapshot is restored and
+the journal suffix is replayed through the same event hooks as the global
+counters, after which every partition sum must equal the device totals. If
+a crash left the checkpoint ahead of `snapshot_lsn` (the checkpoint was
+published but the sidecar replacement was not), the still-present journal
+frames between the two LSNs are replayed to catch the ledger up before the
+normal suffix replay, so no bytes are mis-attributed to unknown.

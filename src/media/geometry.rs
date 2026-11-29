@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, fmt, path::Path};
 
 use crate::binary::{Decode, Encode};
+use crate::telemetry::{parse_ranges, range_validate, LogicalRange};
 use crate::{Error, Result};
 
 pub(crate) const MAX_SLOTS: u32 = 2_000_000;
@@ -124,6 +125,8 @@ impl Geometry {
 pub struct FormatOptions {
     pub geometry: Geometry,
     pub factory_bad: BTreeSet<u32>,
+    /// Optional contiguous LBA ranges for per-range write amplification.
+    pub account_ranges: Vec<LogicalRange>,
 }
 
 impl FormatOptions {
@@ -184,12 +187,19 @@ impl FormatOptions {
                 }
             }
         }
+        let mut account_ranges = Vec::new();
+        if let Some(value) = fields.remove("account_ranges") {
+            if !value.is_empty() {
+                account_ranges = parse_ranges(value)?;
+            }
+        }
         if let Some(key) = fields.keys().next() {
             return Err(Error::Invalid(format!("unknown config field {key}")));
         }
         let result = Self {
             geometry,
             factory_bad,
+            account_ranges,
         };
         result.validate()?;
         Ok(result)
@@ -212,6 +222,9 @@ impl FormatOptions {
             return Err(Error::Invalid(
                 "factory bad blocks leave too few programmable pages".into(),
             ));
+        }
+        if !self.account_ranges.is_empty() {
+            range_validate(&self.account_ranges, self.geometry)?;
         }
         Ok(())
     }

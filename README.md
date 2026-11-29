@@ -89,6 +89,30 @@ retry requests are tracked separately. Reports include the numerator and
 denominator and return `none` for the ratio before any host write. Wear
 buckets describe all blocks, with a separate view of still writable blocks.
 
+### Per-range amplification
+
+One device can host several contiguous LBA ranges. Declare them at format
+time with `account_ranges = start:end,start:end` in the config, or attach
+them later to an existing device:
+
+```bash
+"$fr" --root var/device attach-ranges 0:12,12:28
+```
+
+Attaching takes a checkpoint; every counter accumulated beforehand is kept
+verbatim in a standalone `unknown` partition and is never re-attributed.
+Cross-range host writes are charged by the actual sector's LBA. Relocation
+physical writes (GC, static leveling, retirement) are charged to the range
+that owns the moved live page, so each range shows the migration cost it
+imposes. Only committed host bytes enter a range's denominator; fully
+programmed orphan pages enter only the numerator; torn programs enter
+nowhere. Traffic outside every declared range also lands in `unknown`.
+`stats` prints one `range=` line per partition with its own
+`amplification`. The ledger lives in `ranges.v1`, is rewritten only at a
+checkpoint alongside `checkpoint.v1`, and is rebuilt from journal replay on
+reopen; after every reopen and checkpoint the partitions sum exactly to the
+device-wide counters. See `FORMAT.md` for the sidecar format.
+
 ```bash
 cargo test --locked --offline
 bash scripts/demo.sh

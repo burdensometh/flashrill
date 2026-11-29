@@ -34,7 +34,7 @@ impl Arguments {
         Ok(raw.into())
     }
 
-    fn word(&mut self, label: &str) -> Result<String> {
+    pub(super) fn word(&mut self, label: &str) -> Result<String> {
         self.next(label)?
             .into_string()
             .map_err(|_| Error::Invalid(format!("{label} must be UTF-8")))

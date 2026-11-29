@@ -18,7 +18,7 @@ use crate::allocator::Placement;
 use crate::fsutil;
 use crate::journal::{self, Journal, JournalInfo, State, TraceEntry};
 use crate::media::Image;
-use crate::telemetry::DeviceReport;
+use crate::telemetry::{DeviceReport, LogicalRange, RangeLedger, RANGES_FILE};
 use crate::{Boundary, Checkpoint, Error, FormatOptions, Geometry, NoFaults, Result};
 
 pub(crate) const IMAGE: &str = "image.bin";
@@ -99,17 +99,57 @@ impl Controller {
     }
 
     pub fn checkpoint(&self) -> Result<u64> {
-        let session = self.writable()?;
+        let mut session = self.writable()?;
         let target = self.root.join(CHECKPOINT);
         let identity = session.image.identity;
-        let draft = journal::save_checkpoint(&target, identity, &session.state)?;
         let lsn = session.state.last_lsn;
+        session.state.ranges.snap_to(lsn);
+        let draft = journal::save_checkpoint(&target, identity, &session.state)?;
         let detail = format!("checkpoint_lsn={lsn}");
         self.fault.hit(Boundary::BeforeCheckpointInstall, &detail)?;
         draft.publish(&target)?;
+        if session.state.ranges.is_enabled() {
+            session
+                .state
+                .ranges
+                .save(&self.root.join(RANGES_FILE), identity)?
+                .publish(&self.root.join(RANGES_FILE))?;
+        }
         self.fault.hit(Boundary::AfterCheckpointInstall, &detail)?;
         session.journal.compact(&session.state, identity)?;
         Ok(lsn)
+    }
+
+    /// Enables per-range write amplification on an existing device.
+    ///
+    /// A checkpoint is taken first so the new ledger is paired with durable
+    /// state at one LSN. Every counter accumulated before that checkpoint is
+    /// preserved verbatim in the standalone unknown partition; only later
+    /// activity is attributed to a declared range.
+    pub fn attach_ranges(&self, ranges: Vec<LogicalRange>) -> Result<()> {
+        let session = self.writable()?;
+        let path = self.root.join(RANGES_FILE);
+        if path
+            .try_exists()
+            .map_err(|e| Error::io("find range ledger", &path, e))?
+        {
+            return Err(Error::Invalid(
+                "device already has a range ledger attached".into(),
+            ));
+        }
+        let mut state = session.state;
+        state.ranges = RangeLedger::enabled(ranges, state.geometry, &state.counters)?;
+        state.ranges.snap_to(state.last_lsn);
+        let identity = session.image.identity;
+        let checkpoint_path = self.root.join(CHECKPOINT);
+        let draft = journal::save_checkpoint(&checkpoint_path, identity, &state)?;
+        let detail = format!("checkpoint_lsn={}", state.last_lsn);
+        self.fault.hit(Boundary::BeforeCheckpointInstall, &detail)?;
+        draft.publish(&checkpoint_path)?;
+        state.ranges.save(&path, identity)?.publish(&path)?;
+        self.fault.hit(Boundary::AfterCheckpointInstall, &detail)?;
+        session.journal.compact(&state, identity)?;
+        Ok(())
     }
 
     pub fn statistics(&self) -> Result<DeviceReport> {
@@ -156,6 +196,17 @@ impl Controller {
         }
         let mut state =
             journal::load_checkpoint(&self.root.join(CHECKPOINT), image.identity, image.geometry)?;
+        if let Some(mut ledger) =
+            RangeLedger::load(&self.root.join(RANGES_FILE), image.identity, image.geometry)?
+        {
+            // A crash between publishing the checkpoint and the sidecar leaves
+            // the ledger at an older LSN; replay the still-on-disk prefix.
+            if ledger.lsn() < state.last_lsn {
+                let frames = journal::read_frames(&self.root.join(LOG), image.identity)?;
+                ledger.catch_up(&frames, state.last_lsn)?;
+            }
+            state.ranges = ledger;
+        }
         let journal = Journal::recover(
             &self.root.join(LOG),
             image.identity,
@@ -163,6 +214,13 @@ impl Controller {
             writable,
             trace_limit,
         )?;
+        // Read-only opens always start from a reconciled checkpoint; writable
+        // sessions verify again after reconcile() resolves crash leftovers.
+        if !writable {
+            state
+                .ranges
+                .verify_conservation(image.geometry, &state.counters)?;
+        }
         Ok(Session {
             image,
             state,
@@ -175,6 +233,10 @@ impl Controller {
     pub(crate) fn writable(&self) -> Result<Session<'_>> {
         let mut session = self.load(true, 0)?;
         session.reconcile()?;
+        session
+            .state
+            .ranges
+            .verify_conservation(session.state.geometry, &session.state.counters)?;
         Ok(session)
     }
 }
@@ -185,9 +247,19 @@ fn format_device(dir: &Path, options: FormatOptions, identity: [u8; 16]) -> Resu
         .sync_all()
         .map_err(|e| Error::io("sync device lock", &lock_path, e))?;
     Image::create(&dir.join(IMAGE), options.geometry, identity)?;
-    let state = State::blank(options.geometry, &options.factory_bad);
+    let mut state = State::blank(options.geometry, &options.factory_bad);
+    if !options.account_ranges.is_empty() {
+        state.ranges =
+            RangeLedger::enabled(options.account_ranges, options.geometry, &state.counters)?;
+    }
     let checkpoint = dir.join(CHECKPOINT);
     journal::save_checkpoint(&checkpoint, identity, &state)?.publish(&checkpoint)?;
+    if state.ranges.is_enabled() {
+        state
+            .ranges
+            .save(&dir.join(RANGES_FILE), identity)?
+            .publish(&dir.join(RANGES_FILE))?;
+    }
     Journal::create(&dir.join(LOG), identity)?;
     fsutil::sync_dir(dir)
 }
